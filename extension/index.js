@@ -373,6 +373,245 @@
     };
   }
 
+  // Vị trí: thêm NGAY TRƯỚC dòng globalThis.__animaDebug = { ... };
+
+  function extractLlmText(res) {
+    if (typeof res === "string") return res;
+    if (typeof res?.content === "string") return res.content;
+    const alt = res?.choices?.[0]?.message?.content;
+    if (typeof alt === "string") return alt;
+    return "";
+  }
+
+  async function callProfileLLM(profileId, messages, maxTokens, signal) {
+    const ctx = getCtx();
+    const svc = ctx?.ConnectionManagerRequestService;
+    if (!svc?.sendRequest) {
+      throw new Error(
+        "Không tìm thấy ConnectionManagerRequestService (kiểm tra ST Connection Manager extension đã bật chưa).",
+      );
+    }
+    if (!profileId) {
+      throw new Error(
+        "Chưa chọn Connection Profile trong Settings → Anima Image.",
+      );
+    }
+    const profile = getConnectionProfiles().find((p) => p.id === profileId);
+    if (!profile) {
+      throw new Error(`Không tìm thấy Connection Profile ID "${profileId}".`);
+    }
+    if (!profile.api) {
+      throw new Error(
+        `Profile "${profile.name || profileId}" chưa cấu hình API (mở Connection Manager kiểm tra lại).`,
+      );
+    }
+
+    const res = await svc.sendRequest(profileId, messages, maxTokens, {
+      stream: false,
+      signal,
+      extractData: true,
+      includePreset: false,
+      includeInstruct: false,
+    });
+    const text = extractLlmText(res).trim();
+    if (!text) {
+      throw new Error(
+        `LLM profile "${profile.name || profileId}" trả về phản hồi rỗng.`,
+      );
+    }
+    return text;
+  }
+
+  function buildOrchestratorMessages(mesId) {
+    const ctx = getCtx();
+    const settings = getSettings();
+    const targetMsg = ctx?.chat?.[mesId];
+    if (!targetMsg) throw new Error(`Không tìm thấy tin nhắn #${mesId}.`);
+
+    const winSize = Math.max(0, Number(settings.context_window_messages) || 0);
+    const recent = [];
+    for (let i = mesId - 1; i >= 0 && recent.length < winSize; i--) {
+      const m = ctx.chat[i];
+      if (!m || m.is_system) continue;
+      const speaker = m.is_user ? ctx.name1 || "User" : m.name || "Character";
+      recent.unshift(`[${speaker}]: ${String(m.mes || "").trim()}`);
+    }
+
+    // Chỉ gửi id, name, aliases, character_definition và refs rút gọn (không gửi identity_tags / style_tags / guides)
+    const characterIndex = (settings.characters || []).map((ch) => {
+      const defText =
+        String(ch.character_definition || "").trim() ||
+        extractCardDefinition(getStCardByAvatar(ch.st_avatar));
+      return {
+        id: ch.id,
+        name: ch.name,
+        aliases: Array.isArray(ch.aliases) ? ch.aliases : [],
+        character_definition: defText,
+        refs: (ch.refs || []).map((r) => ({
+          ref_id: r.ref_id,
+          wearing_note: r.wearing_note || "",
+        })),
+      };
+    });
+
+    const systemPrompt = [
+      "You are a visual scene director for anime illustration generation.",
+      "Analyze ONLY the target message (using recent messages solely for context and outfit changes).",
+      "Rules:",
+      "1. Split into multiple scenes only when there are distinct moments, locations, or focal compositions.",
+      "2. Never invent hardcoded default outfits. Derive current_outfit_description dynamically from character_definition and recent context.",
+      '3. Only set character_id to an exact "id" from character_index, or null for unlisted/side characters.',
+      '4. Only set matched_ref_id to an exact "ref_id" belonging to that character, or null if none fit.',
+      "5. Set outfit_matches_ref=true ONLY if current_outfit_description matches that ref's wearing_note; otherwise false.",
+      '6. Use position_hint ("left"|"center"|"right"|"background") so 2-character scenes have clear left/right staging.',
+      "7. Output STRICT JSON ONLY matching the schema below (no prose outside JSON).",
+      "Schema:",
+      JSON.stringify({
+        scenes: [
+          {
+            scene_index: 1,
+            characters: [
+              {
+                character_id: "string | null",
+                display_name: "string",
+                position_hint: "left | center | right | background",
+                current_outfit_description: "string",
+                matched_ref_id: "string | null",
+                outfit_matches_ref: true,
+              },
+            ],
+            use_ref_recommended: true,
+            action_and_pose: "string",
+            environment_3_layers: {
+              foreground: "string",
+              midground: "string",
+              background: "string",
+            },
+            lighting_and_mood: "string",
+            camera_framing: "string",
+            rating: "safe | sensitive | nsfw",
+          },
+        ],
+      }),
+    ].join("\n");
+
+    const targetSpeaker = targetMsg.is_user
+      ? ctx.name1 || "User"
+      : targetMsg.name || "Character";
+    const userPayload = {
+      character_index: characterIndex,
+      recent_context: recent,
+      target_message: `[${targetSpeaker}]: ${String(targetMsg.mes || "").trim()}`,
+    };
+
+    return [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: JSON.stringify(userPayload, null, 2) },
+    ];
+  }
+
+  // Tầng 1: Orchestrator (parse JSON + validate + retry tối đa 1 lần)
+  async function runOrchestrator(mesId, signal) {
+    const settings = getSettings();
+    const profileId = settings.orchestrator_profile_id;
+    const registry = settings.characters || [];
+    const baseMessages = buildOrchestratorMessages(mesId);
+
+    let lastError = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const messages =
+        attempt === 0
+          ? baseMessages
+          : [
+              ...baseMessages,
+              {
+                role: "user",
+                content: `Your previous response failed JSON/schema validation:\n${lastError}\nReturn ONLY corrected strict JSON matching the schema.`,
+              },
+            ];
+      const raw = await callProfileLLM(profileId, messages, 2000, signal);
+      try {
+        const parsed = extractJsonObject(raw);
+        const validation = validateOrchestratorOutput(parsed, registry);
+        if (validation.ok) return { parsed, raw, attempts: attempt + 1 };
+        lastError = validation.errors.join("; ");
+      } catch (err) {
+        lastError = err.message || String(err);
+      }
+    }
+    throw new Error(`Orchestrator lỗi JSON/schema sau 2 lần thử: ${lastError}`);
+  }
+
+  function buildWorkerMessages(routedScene) {
+    const settings = getSettings();
+    const guideText = String(settings[routedScene.guide_key] || "").trim();
+    if (!guideText) {
+      const name =
+        routedScene.guide_key === "snapref_guide_text"
+          ? "anima-snapref-en.txt"
+          : "anima-t2i-en.txt";
+      throw new Error(`Chưa nạp guide "${name}" trong Settings → Anima Image.`);
+    }
+
+    const systemPrompt = [
+      guideText,
+      "",
+      "---",
+      `ACTIVE_CHECKPOINT: ${settings.active_checkpoint}`,
+      "OUTPUT FORMAT (strict, no extra commentary):",
+      "POSITIVE: <final positive prompt>",
+      "NEGATIVE: <final negative prompt>",
+    ].join("\n");
+
+    return [
+      { role: "system", content: systemPrompt },
+      {
+        role: "user",
+        content: JSON.stringify(routedScene.worker_payload, null, 2),
+      },
+    ];
+  }
+
+  // Tầng 3: Worker Prompt Writer
+  async function runWorkerForScene(routedScene, signal) {
+    const settings = getSettings();
+    const profileId = settings.worker_profile_id;
+    const messages = buildWorkerMessages(routedScene);
+    const raw = await callProfileLLM(profileId, messages, 1500, signal);
+    const parsed = parseWorkerOutput(
+      raw,
+      settings.active_checkpoint,
+      routedScene.workflow_type,
+    );
+    if (!parsed.ok) {
+      throw new Error(
+        `Worker lỗi định dạng đầu ra (Scene ${routedScene.scene_index}): ${parsed.error}`,
+      );
+    }
+    return { ...parsed, raw };
+  }
+
+  async function runFullPipeline(mesId, { signal, onProgress } = {}) {
+    const settings = getSettings();
+    onProgress?.(
+      "Tầng 1: Đang gọi Orchestrator phân tích cảnh & trang phục...",
+    );
+    const orch = await runOrchestrator(mesId, signal);
+
+    const results = [];
+    const total = orch.parsed.scenes.length;
+    for (let i = 0; i < total; i++) {
+      const rawScene = { ...orch.parsed.scenes[i], scene_index: i + 1 };
+      const routed = routeScene(rawScene, settings.characters || []);
+      onProgress?.(
+        `Tầng 3: Đang viết prompt Scene ${i + 1}/${total} (${routed.workflow_type})...`,
+      );
+      const worker = await runWorkerForScene(routed, signal);
+      results.push({ rawScene, routed, worker });
+    }
+    return { orchestrator: orch, scenes: results };
+  }
+
   //chore: delete after debug
   globalThis.__animaDebug = {
     extractJsonObject,
@@ -380,6 +619,10 @@
     routeScene,
     parseWorkerOutput,
     getConnectionProfiles,
+    buildOrchestratorMessages,
+    runOrchestrator,
+    runWorkerForScene,
+    runFullPipeline,
   };
 
   let editingState = null;
