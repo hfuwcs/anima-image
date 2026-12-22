@@ -256,13 +256,12 @@ export async function init(router) {
         }
     });
 
-    // ---- Reference image endpoints ----
     router.post('/refs/upload', async (req, res) => {
         try {
             const body = await readJsonBody(req);
             const dataUrl = String(body.data_url || '');
             const commaIdx = dataUrl.indexOf(',');
-            const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+            const base64 = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(/\s+/g, '');
             if (!base64) {
                 return res.status(400).json({ ok: false, error: 'Thiếu dữ liệu ảnh base64' });
             }
@@ -321,7 +320,6 @@ export async function init(router) {
         return res.json({ ok: true, filename: resolved.name });
     });
 
-    // ---- Generate ----
     router.post('/generate', async (req, res) => {
         const cfg = loadConfig();
         try {
