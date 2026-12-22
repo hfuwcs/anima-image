@@ -44,7 +44,11 @@
   ];
 
   function countPromptTags(text) {
-    return String(text || "")
+    const tagBlock =
+      String(text || "")
+        .trim()
+        .split(/\r?\n\s*\r?\n/)[0] || "";
+    return tagBlock
       .split(",")
       .map((t) => t.trim())
       .filter(Boolean).length;
@@ -336,6 +340,14 @@
     return { text: kept.join(", "), removed };
   }
 
+  function stripCodeFences(s) {
+    return String(s || "")
+      .replace(/^\s*`{3,}[a-z0-9_-]*\s*/i, "")
+      .replace(/\s*`{3,}\s*$/i, "")
+      .replace(/^\s*`{3,}[a-z0-9_-]*\s*$/gm, "")
+      .trim();
+  }
+
   function parseWorkerOutput(rawText, activeCheckpoint, workflowType) {
     const cleaned = String(rawText || "")
       .replace(/<think>[\s\S]*?<\/think>/gi, "")
@@ -387,7 +399,12 @@
     return "";
   }
 
-  async function callProfileLLM(profileId, messages, signal, maxTokens = undefined) {
+  async function callProfileLLM(
+    profileId,
+    messages,
+    signal,
+    maxTokens = undefined,
+  ) {
     const ctx = getCtx();
     const svc = ctx?.ConnectionManagerRequestService;
     if (!svc?.sendRequest) {
@@ -419,9 +436,13 @@
     });
     const text = extractLlmText(res).trim();
     if (!text) {
-      throw new Error(
-        `LLM profile "${profile.name || profileId}" trả về phản hồi rỗng.`,
+      const hasReasoning = Boolean(
+        res?.reasoning || res?.choices?.[0]?.message?.reasoning,
       );
+      const reason = hasReasoning
+        ? "Model đã dùng hết max_tokens cho reasoning."
+        : "Model trả về phản hồi rỗng.";
+      throw new Error(`LLM profile "${profile.name || profileId}": ${reason}`);
     }
     return text;
   }
@@ -2734,12 +2755,19 @@
         ? JSON.stringify(serverInfo.node_map, null, 2)
         : "";
 
-      const nodesBox = el("pre", { className: "anima-dryrun-box", hidden: true });
+      const nodesBox = el("pre", {
+        className: "anima-dryrun-box",
+        hidden: true,
+      });
       if (
         serverInfo?.nodes_summary &&
         Object.keys(serverInfo.nodes_summary).length > 0
       ) {
-        nodesBox.textContent = JSON.stringify(serverInfo.nodes_summary, null, 2);
+        nodesBox.textContent = JSON.stringify(
+          serverInfo.nodes_summary,
+          null,
+          2,
+        );
       }
 
       const fileInput = el("input", {
@@ -2842,7 +2870,11 @@
         });
         const data = res.ok ? await res.json() : { workflows: {} };
         wfSection.appendChild(
-          buildWorkflowCard("anima_t2i", "Anima T2I", data.workflows?.anima_t2i),
+          buildWorkflowCard(
+            "anima_t2i",
+            "Anima T2I",
+            data.workflows?.anima_t2i,
+          ),
         );
         wfSection.appendChild(
           buildWorkflowCard(
