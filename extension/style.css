@@ -492,3 +492,11 @@
     outline-offset: 2px;
     transition: outline-color 0.4s ease;
 }
+
+.anima-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}

@@ -1185,6 +1185,125 @@
     document.body.appendChild(backdrop);
   }
 
+  function routedToSceneDraft(rawScene, routed, worker) {
+    return {
+      selected: true,
+      scene_index: routed.scene_index,
+      workflow_type: routed.workflow_type,
+      preset_id: routed.preset_id,
+      sampler: routed.sampler,
+      scheduler: routed.scheduler,
+      cfg: routed.cfg,
+      steps: routed.steps,
+      width: 512,
+      height: 320,
+      seed: -1,
+      mode: routed.snapref_params?.mode || "Character & Style",
+      two_characters: Boolean(routed.snapref_params?.two_characters),
+      fidelity: routed.snapref_params?.fidelity ?? 0.9,
+      ref_1: routed.refs?.[0] || "",
+      ref_2: routed.refs?.[1] || "",
+      character_ids: Array.isArray(routed.character_ids)
+        ? [...routed.character_ids]
+        : [],
+      positive_prompt: worker.positive,
+      negative_prompt: worker.negative,
+      stripped_score_tags: worker.stripped_score_tags || [],
+      raw_scene: rawScene,
+    };
+  }
+
+  function buildRerunRouted(sc, allRefs, fallbackSnippet) {
+    const registry = getSettings().characters || [];
+    const baseRaw = sc.raw_scene
+      ? JSON.parse(JSON.stringify(sc.raw_scene))
+      : {
+          scene_index: sc.scene_index || 1,
+          characters: [],
+          use_ref_recommended: sc.workflow_type === "anima_snapref_v3",
+          action_and_pose: fallbackSnippet || sc.positive_prompt || "",
+          environment_3_layers: {
+            foreground: "",
+            midground: "",
+            background: "",
+          },
+          lighting_and_mood: "",
+          camera_framing: "",
+          rating: "safe",
+        };
+
+    if (sc.workflow_type === "anima_t2i") {
+      baseRaw.use_ref_recommended = false;
+      const routed = routeScene(baseRaw, registry);
+      routed.scene_index = sc.scene_index || 1;
+      return routed;
+    }
+
+    const selectedFiles = [sc.ref_1, sc.two_characters ? sc.ref_2 : ""].filter(
+      Boolean,
+    );
+    if (selectedFiles.length === 0) {
+      throw new Error(
+        "Hãy chọn ít nhất 1 ảnh Ref trước khi Re-run SnapRef (hoặc đổi sang Anima T2I).",
+      );
+    }
+
+    const existingByCharId = new Map(
+      (baseRaw.characters || [])
+        .filter((c) => c.character_id)
+        .map((c) => [c.character_id, c]),
+    );
+    const posHints = ["left", "right"];
+    const overriddenChars = [];
+
+    selectedFiles.forEach((fn, idx) => {
+      const refMeta = allRefs.find((r) => r.filename === fn);
+      if (!refMeta) return;
+      const prev = existingByCharId.get(refMeta.char_id);
+      overriddenChars.push({
+        character_id: refMeta.char_id,
+        display_name: prev?.display_name || refMeta.char_name,
+        position_hint:
+          selectedFiles.length === 2
+            ? posHints[idx]
+            : prev?.position_hint || "center",
+        current_outfit_description: prev?.current_outfit_description || "",
+        matched_ref_id: refMeta.ref_id,
+        outfit_matches_ref:
+          Number(sc.fidelity) >= 0.8
+            ? prev
+              ? Boolean(prev.outfit_matches_ref)
+              : true
+            : false,
+      });
+    });
+
+    if (sc.two_characters && selectedFiles.length === 1) {
+      const usedIds = new Set(overriddenChars.map((c) => c.character_id));
+      const extra = (baseRaw.characters || []).find(
+        (c) => !c.character_id || !usedIds.has(c.character_id),
+      );
+      if (extra)
+        overriddenChars.push({
+          ...extra,
+          matched_ref_id: null,
+          outfit_matches_ref: false,
+        });
+    }
+
+    baseRaw.use_ref_recommended = true;
+    baseRaw.characters = overriddenChars;
+    const routed = routeScene(baseRaw, registry, { modeOverride: sc.mode });
+    routed.scene_index = sc.scene_index || 1;
+    routed.snapref_params = {
+      mode: sc.mode,
+      two_characters: Boolean(sc.two_characters),
+      fidelity: Number(sc.fidelity),
+    };
+    routed.refs = selectedFiles;
+    return routed;
+  }
+
   // ---- Preview Modal ----
   function openPreviewModal(mesId, mesEl) {
     const ctx = getCtx();
@@ -1205,10 +1324,11 @@
       .trim()
       .slice(0, 140);
     const allRefs = getAllRegisteredRefs();
-    const scenes = [createSceneDraft(1, previewSnippet)];
+    let scenes = [createSceneDraft(1, previewSnippet)];
     let activeIdx = 0;
     let busy = false;
     let cancelRequested = false;
+    let pipelineAbort = null;
 
     const tabBar = el("div", { className: "anima-tabs" });
     const formHost = el("div", { className: "anima-scene-form" });
@@ -1597,6 +1717,68 @@
       negArea.addEventListener("input", () => {
         sc.negative_prompt = negArea.value;
       });
+      const rerunBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: "Re-run Worker Prompt",
+        disabled: busy,
+        onClick: async () => {
+          if (busy) return;
+          busy = true;
+          pipelineAbort = new AbortController();
+          genBtn.disabled = true;
+          cancelBtn.disabled = true;
+          runPipelineBtn.disabled = true;
+          stopBtn.hidden = false;
+          stopBtn.disabled = false;
+          statusLine.className = "anima-status";
+          statusLine.textContent = `Đang gọi lại Worker cho Scene ${activeIdx + 1}...`;
+          try {
+            const routed = buildRerunRouted(sc, allRefs, previewSnippet);
+            const worker = await runWorkerForScene(
+              routed,
+              pipelineAbort.signal,
+            );
+            sc.positive_prompt = worker.positive;
+            sc.negative_prompt = worker.negative;
+            sc.character_ids = routed.character_ids || [];
+            sc.stripped_score_tags = worker.stripped_score_tags || [];
+            statusLine.className = "anima-status is-ok";
+            const stripNote =
+              worker.stripped_score_tags.length > 0
+                ? ` · Đã lọc: ${worker.stripped_score_tags.join(", ")}`
+                : "";
+            statusLine.textContent = `Đã viết lại prompt Scene ${activeIdx + 1} (${routed.workflow_type})${stripNote}`;
+          } catch (err) {
+            statusLine.className = "anima-status is-err";
+            statusLine.textContent =
+              err.name === "AbortError"
+                ? "Đã hủy Re-run Worker."
+                : `Lỗi Re-run Worker: ${err.message || err}`;
+          } finally {
+            pipelineAbort = null;
+            busy = false;
+            genBtn.disabled = false;
+            cancelBtn.disabled = false;
+            runPipelineBtn.disabled = false;
+            stopBtn.hidden = true;
+            renderSceneForm();
+          }
+        },
+      });
+
+      const stripInfo =
+        Array.isArray(sc.stripped_score_tags) &&
+        sc.stripped_score_tags.length > 0
+          ? el("span", {
+              className: "anima-muted",
+              text: `Đã lọc: ${sc.stripped_score_tags.join(", ")}`,
+            })
+          : null;
+
+      formHost.appendChild(
+        el("div", { className: "anima-toolbar" }, [rerunBtn, stripInfo]),
+      );
 
       formHost.appendChild(makeField("POSITIVE Prompt", posArea));
       formHost.appendChild(tagBadge);
@@ -1626,7 +1808,63 @@
       onClick: close,
     });
 
+    const runPipelineBtn = el("button", {
+      type: "button",
+      className: "menu_button",
+      text: "Run AI Pipeline",
+    });
+
+    runPipelineBtn.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      pipelineAbort = new AbortController();
+      genBtn.disabled = true;
+      cancelBtn.disabled = true;
+      runPipelineBtn.disabled = true;
+      stopBtn.hidden = false;
+      stopBtn.disabled = false;
+      statusLine.className = "anima-status";
+      statusLine.textContent = "Đang khởi chạy Pipeline 3 tầng...";
+
+      try {
+        const out = await runFullPipeline(mesId, {
+          signal: pipelineAbort.signal,
+          onProgress: (msgText) => {
+            statusLine.textContent = msgText;
+          },
+        });
+        scenes = out.scenes.map(({ rawScene, routed, worker }) =>
+          routedToSceneDraft(rawScene, routed, worker),
+        );
+        activeIdx = 0;
+        renderTabs();
+        renderSceneForm();
+        statusLine.className = "anima-status is-ok";
+        statusLine.textContent = `Hoàn tất AI Pipeline: ${scenes.length} cảnh (Orchestrator ${out.orchestrator.attempts} lần thử). Hãy duyệt trước khi bấm Generate.`;
+      } catch (err) {
+        statusLine.className = "anima-status is-err";
+        statusLine.textContent =
+          err.name === "AbortError"
+            ? "Đã hủy AI Pipeline."
+            : `Lỗi AI Pipeline: ${err.message || err}`;
+      } finally {
+        pipelineAbort = null;
+        busy = false;
+        genBtn.disabled = false;
+        cancelBtn.disabled = false;
+        runPipelineBtn.disabled = false;
+        stopBtn.hidden = true;
+      }
+    });
+
     stopBtn.addEventListener("click", () => {
+      if (pipelineAbort) {
+        pipelineAbort.abort();
+        stopBtn.disabled = true;
+        statusLine.className = "anima-status is-err";
+        statusLine.textContent = "Đang hủy lời gọi LLM...";
+        return;
+      }
       cancelRequested = true;
       stopBtn.disabled = true;
       statusLine.className = "anima-status is-err";
@@ -1705,7 +1943,12 @@
             image_url: data.image_url,
             created_at: data.created_at,
             workflow_type: data.workflow_type,
-            characters: getCharsFromRefs(data.refs_used || payload.refs),
+            characters: Array.from(
+              new Set([
+                ...(Array.isArray(sc.character_ids) ? sc.character_ids : []),
+                ...getCharsFromRefs(data.refs_used || payload.refs),
+              ]),
+            ),
             refs_used: data.refs_used || [],
             snapref_params: data.snapref_params || null,
             sampler: data.sampler,
@@ -1733,12 +1976,17 @@
       } catch (err) {
         statusLine.className = "anima-status is-err";
         statusLine.textContent = `Lỗi: ${err.message || err} (đã lưu ${done}/${chosen.length} cảnh).`;
-      } finally {
-        busy = false;
-        genBtn.disabled = false;
-        cancelBtn.disabled = false;
-        stopBtn.hidden = true;
+        //todo: re-comment?
+        //   } finally {
+        //     busy = false;
+        //     genBtn.disabled = false;
+        //     cancelBtn.disabled = false;
+        //     stopBtn.hidden = true;
       }
+      el("div", { className: "anima-modal-header anima-section-header" }, [
+        el("strong", { text: `Anima Image — Message #${mesId}` }),
+        runPipelineBtn,
+      ]);
     });
 
     renderTabs();
