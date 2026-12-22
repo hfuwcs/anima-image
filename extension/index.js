@@ -387,7 +387,7 @@
     return "";
   }
 
-  async function callProfileLLM(profileId, messages, maxTokens, signal) {
+  async function callProfileLLM(profileId, messages, signal, maxTokens = undefined) {
     const ctx = getCtx();
     const svc = ctx?.ConnectionManagerRequestService;
     if (!svc?.sendRequest) {
@@ -414,7 +414,7 @@
       stream: false,
       signal,
       extractData: true,
-      includePreset: false,
+      includePreset: true,
       includeInstruct: false,
     });
     const text = extractLlmText(res).trim();
@@ -533,7 +533,7 @@
                 content: `Your previous response failed JSON/schema validation:\n${lastError}\nReturn ONLY corrected strict JSON matching the schema.`,
               },
             ];
-      const raw = await callProfileLLM(profileId, messages, 2000, signal);
+      const raw = await callProfileLLM(profileId, messages, signal);
       try {
         const parsed = extractJsonObject(raw);
         const validation = validateOrchestratorOutput(parsed, registry);
@@ -581,7 +581,7 @@
     const settings = getSettings();
     const profileId = settings.worker_profile_id;
     const messages = buildWorkerMessages(routedScene);
-    const raw = await callProfileLLM(profileId, messages, 1500, signal);
+    const raw = await callProfileLLM(profileId, messages, signal);
     const parsed = parseWorkerOutput(
       raw,
       settings.active_checkpoint,
