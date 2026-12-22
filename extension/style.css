@@ -612,8 +612,16 @@ body.anima-modal-open {
    Modal (Preview Scene & Gallery)
    ========================================================================== */
 .anima-modal-backdrop {
-    position: fixed;
-    inset: 0;
+    position: fixed !important;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    box-sizing: border-box;
     z-index: 30000;
     pointer-events: auto;
     background: rgba(6, 9, 15, 0.72);
@@ -1006,8 +1014,16 @@ body.anima-modal-open {
 }
 
 .anima-lightbox-backdrop {
-    position: fixed;
-    inset: 0;
+    position: fixed !important;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    box-sizing: border-box;
     z-index: 31000;
     pointer-events: auto;
     background: rgba(5, 7, 12, 0.88);
