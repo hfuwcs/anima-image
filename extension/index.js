@@ -1908,6 +1908,7 @@
       busy = true;
       cancelRequested = false;
       genBtn.disabled = true;
+      runPipelineBtn.disabled = true;
       cancelBtn.disabled = true;
       stopBtn.hidden = false;
       stopBtn.disabled = false;
@@ -1976,17 +1977,13 @@
       } catch (err) {
         statusLine.className = "anima-status is-err";
         statusLine.textContent = `Lỗi: ${err.message || err} (đã lưu ${done}/${chosen.length} cảnh).`;
-        //todo: re-comment?
-        //   } finally {
-        //     busy = false;
-        //     genBtn.disabled = false;
-        //     cancelBtn.disabled = false;
-        //     stopBtn.hidden = true;
+      } finally {
+        busy = false;
+        genBtn.disabled = false;
+        cancelBtn.disabled = false;
+        runPipelineBtn.disabled = false;
+        stopBtn.hidden = true;
       }
-      el("div", { className: "anima-modal-header anima-section-header" }, [
-        el("strong", { text: `Anima Image — Message #${mesId}` }),
-        runPipelineBtn,
-      ]);
     });
 
     renderTabs();
@@ -1994,8 +1991,9 @@
 
     backdrop.appendChild(
       el("div", { className: "anima-modal anima-modal-wide" }, [
-        el("div", { className: "anima-modal-header" }, [
+        el("div", { className: "anima-modal-header anima-section-header" }, [
           el("strong", { text: `Anima Image — Message #${mesId}` }),
+          runPipelineBtn,
         ]),
         el("div", { className: "anima-modal-body" }, [
           el("div", {
