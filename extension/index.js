@@ -339,11 +339,9 @@
   function parseWorkerOutput(rawText, activeCheckpoint, workflowType) {
     const cleaned = String(rawText || "")
       .replace(/<think>[\s\S]*?<\/think>/gi, "")
-      .replace(/^```(?:text|markdown|prompt)?\s*/i, "")
-      .replace(/\s*```$/i, "")
       .trim();
     const m = cleaned.match(
-      /(?:\*\*)?POSITIVE:(?:\*\*)?\s*([\s\S]*?)(?:\n\s*(?:\*\*)?NEGATIVE:(?:\*\*)?\s*([\s\S]*))?$/i,
+      /(?:\*\*)?POSITIVE:(?:\*\*)?\s*([\s\S]*?)(?:\r?\n\s*(?:---\s*\r?\n\s*)?(?:\*\*)?NEGATIVE:(?:\*\*)?\s*([\s\S]*))?$/i,
     );
     if (!m || !m[1]?.trim()) {
       return {
@@ -351,9 +349,15 @@
         error: "Không tìm thấy khối POSITIVE: trong phản hồi Worker.",
       };
     }
-    const rawPos = m[1].trim();
+    const rawPos = stripCodeFences(m[1]);
+    if (!rawPos) {
+      return {
+        ok: false,
+        error: "Khối POSITIVE: rỗng sau khi loại bỏ code fence.",
+      };
+    }
     const rawNeg =
-      (m[2] || "").trim() ||
+      stripCodeFences(m[2] || "") ||
       getSettings().default_negative_prompt ||
       DEFAULT_NEGATIVE_PROMPT;
     const { text: positive, removed } = stripScoreTags(
@@ -1357,6 +1361,7 @@
       return {
         chat_id: getSafeChatId(),
         workflow_type: scene.workflow_type,
+        checkpoint_name: getSettings().active_checkpoint,
         seed: Number(scene.seed),
         width: Number(scene.width) || 512,
         height: Number(scene.height) || 320,
@@ -2443,6 +2448,48 @@
       placeholder: "http://127.0.0.1:8188",
       value: "http://127.0.0.1:8188",
     });
+
+    const cfIdInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      placeholder: "CF-Access-Client-Id (bỏ trống khi dùng Mock)",
+    });
+    const cfSecretInput = el("input", {
+      type: "password",
+      className: "text_pole",
+      placeholder: "CF-Access-Client-Secret (để trống nếu giữ secret cũ)",
+    });
+    const cfBadge = el("span", {
+      className: "anima-muted",
+      text: "CF Token: chưa kiểm tra",
+    });
+    const updateCfBadge = (cfg) => {
+      cfBadge.textContent = cfg?.has_cf_token
+        ? `CF Token: Đã lưu (${cfg.cf_client_id_preview || "OK"})`
+        : "CF Token: Chưa cấu hình";
+    };
+
+    const clearCfBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn anima-danger",
+      text: "Xóa CF Token",
+      onClick: async () => {
+        if (!confirm("Xóa Cloudflare Access Service Token đã lưu?")) return;
+        const res = await fetch(`${PLUGIN_BASE}/config/credentials`, {
+          method: "POST",
+          headers: getAuthHeaders(true),
+          body: JSON.stringify({ clear_cf_token: true }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          cfIdInput.value = "";
+          cfSecretInput.value = "";
+          updateCfBadge(data);
+          statusEl.className = "anima-status is-ok";
+          statusEl.textContent = "Đã xóa CF Token.";
+        }
+      },
+    });
     const statusEl = el("div", {
       className: "anima-status",
       text: "Chưa kiểm tra kết nối.",
@@ -2500,15 +2547,24 @@
         statusEl.className = "anima-status";
         statusEl.textContent = "Đang lưu...";
         try {
+          const payload = { target_url: urlInput.value.trim() };
+          if (cfIdInput.value.trim()) {
+            payload.cf_access_client_id = cfIdInput.value.trim();
+          }
+          if (cfSecretInput.value.trim()) {
+            payload.cf_access_client_secret = cfSecretInput.value.trim();
+          }
           const res = await fetch(`${PLUGIN_BASE}/config/credentials`, {
             method: "POST",
             headers: getAuthHeaders(true),
-            body: JSON.stringify({ target_url: urlInput.value.trim() }),
+            body: JSON.stringify(payload),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.ok)
             throw new Error(data.error || `HTTP ${res.status}`);
           urlInput.value = data.target_url;
+          cfSecretInput.value = "";
+          updateCfBadge(data);
           statusEl.className = "anima-status is-ok";
           statusEl.textContent = `Đã lưu: ${data.target_url}`;
         } catch (err) {
@@ -2659,6 +2715,152 @@
       ]);
     };
 
+    const wfSection = el("div", { className: "anima-char-section" });
+
+    const buildWorkflowCard = (wfType, title, serverInfo) => {
+      const infoText = el("span", {
+        className: "anima-muted",
+        text: serverInfo?.exists
+          ? `Đã nạp · ${serverInfo.node_count} nodes`
+          : "Chưa nạp JSON (đang chạy chế độ Mock)",
+      });
+      const statusWf = el("div", { className: "anima-status", text: "" });
+      const mapArea = el("textarea", {
+        className: "text_pole anima-mono",
+        rows: "5",
+        placeholder: "Node map JSON sẽ tự điền sau khi nạp file Export (API)",
+      });
+      mapArea.value = serverInfo?.node_map
+        ? JSON.stringify(serverInfo.node_map, null, 2)
+        : "";
+
+      const nodesBox = el("pre", { className: "anima-dryrun-box", hidden: true });
+      if (
+        serverInfo?.nodes_summary &&
+        Object.keys(serverInfo.nodes_summary).length > 0
+      ) {
+        nodesBox.textContent = JSON.stringify(serverInfo.nodes_summary, null, 2);
+      }
+
+      const fileInput = el("input", {
+        type: "file",
+        accept: ".json,application/json",
+        onChange: async () => {
+          const f = fileInput.files?.[0];
+          fileInput.value = "";
+          if (!f) return;
+          try {
+            const parsed = JSON.parse(await f.text());
+            const res = await fetch(`${PLUGIN_BASE}/workflows/upload`, {
+              method: "POST",
+              headers: getAuthHeaders(true),
+              body: JSON.stringify({
+                workflow_type: wfType,
+                workflow_json: parsed,
+              }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok)
+              throw new Error(data.error || `HTTP ${res.status}`);
+            infoText.textContent = `Đã nạp · ${data.node_count} nodes`;
+            mapArea.value = JSON.stringify(data.node_map, null, 2);
+            nodesBox.textContent = JSON.stringify(
+              data.nodes_summary || {},
+              null,
+              2,
+            );
+            statusWf.className = "anima-status is-ok";
+            statusWf.textContent = `Đã nạp ${f.name} và tự gợi ý node_map.`;
+          } catch (err) {
+            statusWf.className = "anima-status is-err";
+            statusWf.textContent = `Lỗi: ${err.message}`;
+          }
+        },
+      });
+
+      const saveMapBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: "Lưu Node Map",
+        onClick: async () => {
+          try {
+            const nodeMap = JSON.parse(mapArea.value);
+            const res = await fetch(`${PLUGIN_BASE}/workflows/map`, {
+              method: "POST",
+              headers: getAuthHeaders(true),
+              body: JSON.stringify({
+                workflow_type: wfType,
+                node_map: nodeMap,
+              }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok)
+              throw new Error(data.error || `HTTP ${res.status}`);
+            statusWf.className = "anima-status is-ok";
+            statusWf.textContent = "Đã lưu node_map.";
+          } catch (err) {
+            statusWf.className = "anima-status is-err";
+            statusWf.textContent = `Lỗi node_map: ${err.message}`;
+          }
+        },
+      });
+
+      const toggleNodesBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: "Xem Nodes",
+        onClick: () => {
+          nodesBox.hidden = !nodesBox.hidden;
+        },
+      });
+
+      return el("div", { className: "anima-char-editor" }, [
+        el("div", { className: "anima-section-header" }, [
+          el("strong", { text: title }),
+          infoText,
+        ]),
+        makeField("Nạp file ComfyUI Export (API) JSON", fileInput),
+        makeField("Node Map JSON", mapArea),
+        el("div", { className: "anima-bar-actions" }, [
+          saveMapBtn,
+          toggleNodesBtn,
+        ]),
+        statusWf,
+        nodesBox,
+      ]);
+    };
+
+    const loadWorkflowsPanel = async () => {
+      wfSection.textContent = "";
+      wfSection.appendChild(
+        el("strong", { text: "Workflow Templates (Export API)" }),
+      );
+      try {
+        const res = await fetch(`${PLUGIN_BASE}/workflows`, {
+          method: "GET",
+          headers: getAuthHeaders(false),
+        });
+        const data = res.ok ? await res.json() : { workflows: {} };
+        wfSection.appendChild(
+          buildWorkflowCard("anima_t2i", "Anima T2I", data.workflows?.anima_t2i),
+        );
+        wfSection.appendChild(
+          buildWorkflowCard(
+            "anima_snapref_v3",
+            "Anima SnapRef v3",
+            data.workflows?.anima_snapref_v3,
+          ),
+        );
+      } catch {
+        wfSection.appendChild(
+          el("span", {
+            className: "anima-muted",
+            text: "Không tải được danh sách workflow từ plugin.",
+          }),
+        );
+      }
+    };
+
     const llmSection = el("div", { className: "anima-char-section" }, [
       el("div", { className: "anima-section-header" }, [
         el("strong", { text: "LLM Pipeline Profiles & Guides" }),
@@ -2699,6 +2901,12 @@
               { className: "inline-drawer-content anima-settings-body" },
               [
                 makeField("ComfyUI Target URL (Mock hoặc Colab)", urlInput),
+                makeField("CF-Access-Client-Id", cfIdInput),
+                makeField("CF-Access-Client-Secret", cfSecretInput),
+                el("div", { className: "anima-section-header" }, [
+                  cfBadge,
+                  clearCfBtn,
+                ]),
                 el("div", { className: "anima-settings-actions" }, [
                   saveBtn,
                   testBtn,
@@ -2711,6 +2919,8 @@
                   "Ẩn toàn bộ ảnh Anima trong khung chat",
                   globalHideCheckbox,
                 ),
+                el("hr", { className: "anima-divider" }),
+                wfSection,
                 el("hr", { className: "anima-divider" }),
                 llmSection,
                 el("hr", { className: "anima-divider" }),
@@ -2730,6 +2940,7 @@
       if (res.ok) {
         const cfg = await res.json();
         if (cfg?.target_url) urlInput.value = cfg.target_url;
+        updateCfBadge(cfg);
       } else if (res.status === 404) {
         statusEl.className = "anima-status is-err";
         statusEl.textContent =
@@ -2738,6 +2949,7 @@
     } catch {
       // Bỏ qua nếu server chưa sẵn sàng
     }
+    loadWorkflowsPanel();
   }
 
   function init() {

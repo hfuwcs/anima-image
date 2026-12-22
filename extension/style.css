@@ -500,3 +500,22 @@
     gap: 8px;
     flex-wrap: wrap;
 }
+
+.anima-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.78em;
+}
+
+.anima-modal [hidden] {
+    display: none !important;
+}
+
+.anima-modal-footer {
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.anima-modal-footer .menu_button {
+    width: auto !important;
+    white-space: nowrap;
+}
