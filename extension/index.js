@@ -318,7 +318,7 @@
     container.appendChild(
       el("div", { className: "anima-msg-bar" }, [
         el("span", { className: "anima-badge", text: `Anima · ${labelText}` }),
-        el("div", { className: "anima-bar-actions" }, [toggleBtn]),
+        el("div", { className: "anima-bar-actions" }, [galleryBtn, toggleBtn]),
       ]),
     );
 
@@ -1785,6 +1785,7 @@
                 el("div", { className: "anima-settings-actions" }, [
                   saveBtn,
                   testBtn,
+                  openGalBtn
                 ]),
                 statusEl,
                 makeField("Active Checkpoint", ckptSelect),
