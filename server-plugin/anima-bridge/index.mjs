@@ -230,9 +230,29 @@ function applyNodeMap(wfJson, nodeMap, params, uploadedRefs) {
   setNodeInput(graph, m.seed, params.seed);
   setNodeInput(graph, m.steps, params.steps);
   setNodeInput(graph, m.cfg, params.cfg);
-  setNodeInput(graph, m.sampler_name, params.sampler);
-  setNodeInput(graph, m.scheduler, params.scheduler);
-  setNodeInput(graph, m.split_step, params.split_step);
+  if (params.sampler && params.sampler.toLowerCase() !== "hybrid") {
+    setNodeInput(graph, m.sampler_name, params.sampler);
+  }
+  if (params.scheduler && params.scheduler.toLowerCase() !== "beta57") {
+    setNodeInput(graph, m.scheduler, params.scheduler);
+  }
+  let effectiveSplit = params.split_step;
+  if (
+    effectiveSplit === undefined &&
+    m.split_step?.node_id &&
+    m.split_step?.input_key
+  ) {
+    const curSplit =
+      graph[m.split_step.node_id]?.inputs?.[m.split_step.input_key];
+    if (
+      typeof curSplit === "number" &&
+      params.steps &&
+      curSplit >= params.steps
+    ) {
+      effectiveSplit = Math.max(1, Math.floor(params.steps * 0.4));
+    }
+  }
+  setNodeInput(graph, m.split_step, effectiveSplit);
   setNodeInput(graph, m.width, params.width);
   setNodeInput(graph, m.height, params.height);
 
