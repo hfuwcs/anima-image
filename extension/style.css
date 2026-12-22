@@ -108,3 +108,13 @@
     justify-content: space-between;
     gap: 6px;
 }
+.anima-card-bind-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: end;
+    gap: 6px;
+}
+
+.anima-field > label {
+    font-size: 0.9em;
+}
