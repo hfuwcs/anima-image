@@ -2,7 +2,6 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 
-// ---- CLI / ENV config ----
 function parseArgs(argv) {
     const opts = {
         host: process.env.HOST || '127.0.0.1',
@@ -21,11 +20,11 @@ function parseArgs(argv) {
 }
 
 const CONFIG = parseArgs(process.argv.slice(2));
-const jobs = new Map(); // promptId -> job
-const fileToJob = new Map(); // filename -> job
+const jobs = new Map();
+const fileToJob = new Map();
 let jobCounter = 0;
 
-// ---- Minimal CRC32 + PNG encoder (zero dependencies) ----
+// ---- Minimal CRC32 + PNG encoder ----
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
     let c = n;
@@ -57,25 +56,19 @@ function encodePng(width, height, rgbBuf) {
     const ihdr = Buffer.alloc(13);
     ihdr.writeUInt32BE(width, 0);
     ihdr.writeUInt32BE(height, 4);
-    ihdr[8] = 8; // bit depth
-    ihdr[9] = 2; // RGB
-    ihdr[10] = 0;
-    ihdr[11] = 0;
-    ihdr[12] = 0;
-
+    ihdr[8] = 8;
+    ihdr[9] = 2;
     const stride = width * 3;
     const raw = Buffer.alloc(height * (1 + stride));
     for (let y = 0; y < height; y++) {
-        const dstOffset = y * (1 + stride);
-        raw[dstOffset] = 0; // filter: None
-        rgbBuf.copy(raw, dstOffset + 1, y * stride, y * stride + stride);
+        const dst = y * (1 + stride);
+        raw[dst] = 0;
+        rgbBuf.copy(raw, dst + 1, y * stride, y * stride + stride);
     }
-
-    const idat = zlib.deflateSync(raw);
     return Buffer.concat([
         signature,
         pngChunk('IHDR', ihdr),
-        pngChunk('IDAT', idat),
+        pngChunk('IDAT', zlib.deflateSync(raw)),
         pngChunk('IEND', Buffer.alloc(0)),
     ]);
 }
@@ -136,6 +129,7 @@ const FONT_5X7 = {
     '#': ['.#.#.', '#####', '.#.#.', '.#.#.', '#####', '.#.#.', '.....'],
     '*': ['.....', '#.#.#', '.###.', '#####', '.###.', '#.#.#', '.....'],
     '|': ['..#..', '..#..', '..#..', '..#..', '..#..', '..#..', '..#..'],
+    '&': ['.##..', '#..#.', '.#.#.', '..#..', '#.#.#', '#..#.', '.##.#'],
 };
 
 function setPx(buf, w, h, x, y, r, g, b) {
@@ -184,47 +178,75 @@ function wrapLines(text, maxChars, maxLines) {
 
 function renderMockPng(job) {
     const w = 512;
-    const h = 320;
+    const h = 384;
     const buf = Buffer.alloc(w * h * 3);
     const isSnapRef = job.workflow_type === 'anima_snapref_v3';
     const accent = isSnapRef ? [170, 70, 210] : [35, 145, 175];
 
-    // Background + subtle grid
     for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
             const isGrid = (x % 32 === 0) || (y % 32 === 0);
-            const r = isGrid ? 28 : 20;
-            const g = isGrid ? 33 : 24;
-            const b = isGrid ? 44 : 33;
-            setPx(buf, w, h, x, y, r, g, b);
+            setPx(buf, w, h, x, y, isGrid ? 28 : 20, isGrid ? 33 : 24, isGrid ? 44 : 33);
         }
     }
 
-    // Border & header bar
-    drawRect(buf, w, h, 0, 0, w, 54, accent[0], accent[1], accent[2]);
+    drawRect(buf, w, h, 0, 0, w, 48, accent[0], accent[1], accent[2]);
     drawRect(buf, w, h, 0, 0, w, 4, 240, 245, 255);
     drawRect(buf, w, h, 0, h - 4, w, 4, accent[0], accent[1], accent[2]);
     drawRect(buf, w, h, 0, 0, 4, h, accent[0], accent[1], accent[2]);
     drawRect(buf, w, h, w - 4, 0, 4, h, accent[0], accent[1], accent[2]);
 
-    drawText(buf, w, h, `MOCK COMFYUI | ${job.workflow_type}`, 18, 19, 2, 255, 255, 255);
-    drawText(buf, w, h, `ID: ${job.prompt_id.slice(0, 18)}`, 18, 74, 2, 180, 200, 230);
-    drawText(buf, w, h, `SEED: ${job.seed}  SIZE: ${job.width}X${job.height}`, 18, 100, 2, 150, 230, 180);
-    drawText(buf, w, h, `TIME: ${job.created_at.slice(0, 19).replace('T', ' ')}`, 18, 126, 2, 170, 180, 200);
+    drawText(buf, w, h, `MOCK COMFYUI | ${job.workflow_type}`, 18, 17, 2, 255, 255, 255);
+    drawText(buf, w, h, `ID: ${job.prompt_id.slice(0, 18)}`, 18, 62, 2, 180, 200, 230);
+    drawText(buf, w, h, `SEED: ${job.seed}  SIZE: ${job.width}X${job.height}`, 18, 84, 2, 150, 230, 180);
+    drawText(
+        buf,
+        w,
+        h,
+        `SMPL: ${job.sampler}/${job.scheduler} CFG:${job.cfg}`,
+        18,
+        106,
+        2,
+        175,
+        215,
+        255,
+    );
 
-    drawRect(buf, w, h, 18, 154, w - 36, 2, 70, 85, 110);
-    drawText(buf, w, h, 'POSITIVE:', 18, 168, 2, 255, 210, 110);
+    if (isSnapRef && job.snapref_params) {
+        const sp = job.snapref_params;
+        drawText(
+            buf,
+            w,
+            h,
+            `MODE: ${sp.mode} FID:${Number(sp.fidelity).toFixed(2)} 2CH:${sp.two_characters ? 'Y' : 'N'}`,
+            18,
+            128,
+            2,
+            235,
+            175,
+            255,
+        );
+    } else {
+        drawText(buf, w, h, 'WORKFLOW: PURE T2I', 18, 128, 2, 170, 180, 200);
+    }
+
+    const refNames = Array.isArray(job.uploaded_refs) && job.uploaded_refs.length > 0
+        ? job.uploaded_refs.map((r) => (typeof r === 'string' ? r : r.name)).join(', ')
+        : 'NONE';
+    drawText(buf, w, h, `REFS: ${refNames}`, 18, 150, 2, 255, 225, 160);
+
+    drawRect(buf, w, h, 18, 172, w - 36, 2, 70, 85, 110);
+    drawText(buf, w, h, 'POSITIVE:', 18, 186, 2, 255, 210, 110);
 
     const promptLines = wrapLines(job.positive_prompt, 38, 4);
     promptLines.forEach((line, idx) => {
-        drawText(buf, w, h, line, 18, 196 + idx * 24, 2, 235, 240, 245);
+        drawText(buf, w, h, line, 18, 210 + idx * 22, 2, 235, 240, 245);
     });
 
-    drawText(buf, w, h, 'LOCAL MOCK - 0 CU CONSUMED', 18, h - 28, 2, 120, 140, 165);
+    drawText(buf, w, h, 'LOCAL MOCK - 0 CU CONSUMED', 18, h - 32, 2, 120, 140, 165);
     return encodePng(w, h, buf);
 }
 
-// ---- HTTP helpers ----
 function sendJson(res, status, obj) {
     const body = Buffer.from(JSON.stringify(obj, null, 2), 'utf8');
     res.writeHead(status, {
@@ -262,32 +284,28 @@ function extractMetaFromPrompt(promptObj) {
             seed: Number(meta.seed ?? 0),
             width: Number(meta.width ?? 512),
             height: Number(meta.height ?? 320),
+            cfg: Number(meta.cfg ?? 2.3),
+            sampler: String(meta.sampler || 'hybrid'),
+            scheduler: String(meta.scheduler || 'beta'),
+            snapref_params: meta.snapref_params || null,
+            uploaded_refs: Array.isArray(meta.uploaded_refs) ? meta.uploaded_refs : [],
         };
-    }
-    // Generic fallback when real ComfyUI API workflow JSON is sent
-    const nodes = Object.values(promptObj || {});
-    let positive = '';
-    let seed = 0;
-    let width = 512;
-    let height = 320;
-    for (const n of nodes) {
-        const inp = n?.inputs || {};
-        if (!positive && typeof inp.text === 'string') positive = inp.text;
-        if (typeof inp.seed === 'number') seed = inp.seed;
-        if (typeof inp.width === 'number') width = inp.width;
-        if (typeof inp.height === 'number') height = inp.height;
     }
     return {
         workflow_type: 'anima_t2i',
-        positive_prompt: positive,
+        positive_prompt: '',
         negative_prompt: '',
-        seed,
-        width,
-        height,
+        seed: 0,
+        width: 512,
+        height: 320,
+        cfg: 4.0,
+        sampler: 'hybrid',
+        scheduler: 'beta',
+        snapref_params: null,
+        uploaded_refs: [],
     };
 }
 
-// ---- Server ----
 const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = url.pathname;
@@ -303,14 +321,8 @@ const server = http.createServer(async (req, res) => {
     try {
         if (req.method === 'GET' && pathname === '/system_stats') {
             return sendJson(res, 200, {
-                system: {
-                    os: 'mock-node',
-                    comfyui_version: '0.0.0-mock',
-                    python_version: 'mock',
-                },
-                devices: [
-                    { name: 'Mock GPU (0 CU)', type: 'mock', index: 0, vram_total: 0, vram_free: 0 },
-                ],
+                system: { os: 'mock-node', comfyui_version: '0.0.0-mock', python_version: 'mock' },
+                devices: [{ name: 'Mock GPU (0 CU)', type: 'mock', index: 0, vram_total: 0, vram_free: 0 }],
             });
         }
 
@@ -331,7 +343,6 @@ const server = http.createServer(async (req, res) => {
             } catch {
                 return sendJson(res, 400, { error: 'Invalid JSON body' });
             }
-
             const promptId = crypto.randomUUID();
             const meta = extractMetaFromPrompt(body.prompt);
             const filename = `mock_${promptId.slice(0, 8)}.png`;
@@ -345,21 +356,16 @@ const server = http.createServer(async (req, res) => {
             jobs.set(promptId, job);
             fileToJob.set(filename, job);
             jobCounter += 1;
-
-            console.log(`[mock] POST /prompt -> ${promptId} (${job.workflow_type}, seed=${job.seed})`);
-            return sendJson(res, 200, {
-                prompt_id: promptId,
-                number: jobCounter,
-                node_errors: {},
-            });
+            console.log(
+                `[mock] POST /prompt -> ${promptId} (${job.workflow_type}, seed=${job.seed}, refs=${job.uploaded_refs.length})`,
+            );
+            return sendJson(res, 200, { prompt_id: promptId, number: jobCounter, node_errors: {} });
         }
 
         if (req.method === 'GET' && pathname.startsWith('/history/')) {
             const promptId = decodeURIComponent(pathname.slice('/history/'.length));
             const job = jobs.get(promptId);
-            if (!job || Date.now() < job.ready_at) {
-                return sendJson(res, 200, {});
-            }
+            if (!job || Date.now() < job.ready_at) return sendJson(res, 200, {});
             return sendJson(res, 200, {
                 [promptId]: {
                     status: { status_str: 'success', completed: true },
@@ -380,15 +386,16 @@ const server = http.createServer(async (req, res) => {
                 seed: 0,
                 width: 512,
                 height: 320,
+                cfg: 4.0,
+                sampler: 'hybrid',
+                scheduler: 'beta',
+                snapref_params: null,
+                uploaded_refs: [],
                 positive_prompt: 'MISSING JOB METADATA',
                 created_at: new Date().toISOString(),
             };
             const png = renderMockPng(job);
-            console.log(`[mock] GET /view?filename=${filename} -> ${png.length} bytes PNG`);
-            res.writeHead(200, {
-                'Content-Type': 'image/png',
-                'Content-Length': png.length,
-            });
+            res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length });
             return res.end(png);
         }
 

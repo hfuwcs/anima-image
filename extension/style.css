@@ -1,219 +1,110 @@
-.anima-settings-body {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 8px 0;
+.anima-divider {
+    border: none;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    margin: 4px 0;
 }
 
-.anima-settings-actions {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
+.anima-muted {
+    font-size: 0.84em;
+    opacity: 0.7;
 }
 
-.anima-checkbox-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
-    font-size: 0.9em;
-}
-
-.anima-field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 0.9em;
-}
-
-.anima-status {
-    font-size: 0.85em;
-    min-height: 1.2em;
-    opacity: 0.85;
-    word-break: break-word;
-}
-
-.anima-status.is-ok {
-    color: #5ee69c;
-}
-
-.anima-status.is-err {
-    color: #ff7b7b;
-}
-
-.anima-trigger-btn {
-    cursor: pointer;
-}
-
-/* Container ảnh cuối tin nhắn */
-.anima-msg-gallery {
-    margin-top: 10px;
-    padding: 8px;
-    border-radius: 8px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
-    background: var(--SmartThemeBlurTintColor, rgba(15, 18, 26, 0.55));
-}
-
-.anima-msg-gallery.is-collapsed {
-    padding: 4px 8px;
-}
-
-.anima-msg-bar {
+.anima-section-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
 }
 
-.anima-badge {
-    font-size: 0.8em;
-    opacity: 0.85;
+.anima-char-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
 }
 
-.anima-bar-actions {
+.anima-char-list {
     display: flex;
+    flex-direction: column;
     gap: 6px;
 }
 
-.anima-mini-btn {
-    font-size: 0.78em;
-    padding: 2px 8px;
-    border-radius: 4px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
-    background: rgba(255, 255, 255, 0.06);
-    color: inherit;
-    cursor: pointer;
-}
-
-.anima-mini-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.14);
-}
-
-.anima-mini-btn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-}
-
-.anima-mini-btn.anima-danger:hover {
-    background: rgba(220, 60, 60, 0.35);
-    border-color: rgba(255, 100, 100, 0.5);
-}
-
-.anima-img-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+.anima-char-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 8px;
-    margin-top: 8px;
-}
-
-.anima-img-card {
+    padding: 6px 8px;
     border-radius: 6px;
-    overflow: hidden;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
-    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(255, 255, 255, 0.04);
 }
 
-.anima-img-card img {
-    display: block;
-    width: 100%;
-    height: auto;
-}
-
-.anima-img-meta {
+.anima-char-info {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 4px 6px;
-    font-size: 0.78em;
+    flex-direction: column;
+    min-width: 0;
 }
 
-.anima-img-caption {
-    opacity: 0.85;
+.anima-char-name {
+    font-weight: 600;
+    font-size: 0.9em;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* Modal Preview */
-.anima-modal-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 9999;
-    background: rgba(0, 0, 0, 0.65);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
+.anima-char-sub {
+    font-size: 0.78em;
+    opacity: 0.75;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
-.anima-modal {
-    width: min(620px, 100%);
-    max-height: 90vh;
-    overflow-y: auto;
-    border-radius: 10px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
-    background: #1a1e28;
-    color: var(--SmartThemeBodyColor, #eaeef5);
+.anima-char-editor {
     display: flex;
     flex-direction: column;
-}
-
-.anima-modal-header {
-    padding: 12px 16px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.anima-modal-body {
-    padding: 14px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.anima-snippet {
-    font-size: 0.84em;
-    padding: 8px 10px;
-    border-radius: 6px;
-    background: rgba(255, 255, 255, 0.05);
-    border-left: 3px solid rgba(100, 190, 220, 0.7);
-    opacity: 0.9;
-}
-
-.anima-row {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
     gap: 8px;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
+    background: rgba(0, 0, 0, 0.25);
 }
 
-.anima-row label {
+.anima-ref-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.anima-ref-card {
+    display: grid;
+    grid-template-columns: 72px 1fr;
+    gap: 8px;
+    padding: 6px;
+    border-radius: 6px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.anima-ref-thumb {
+    width: 72px;
+    height: 72px;
+    object-fit: cover;
+    border-radius: 4px;
+    display: block;
+}
+
+.anima-ref-fields {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 0.85em;
+    min-width: 0;
 }
 
-.anima-dryrun-box {
-    max-height: 180px;
-    overflow: auto;
-    font-size: 0.78em;
-    padding: 8px;
-    border-radius: 6px;
-    background: rgba(0, 0, 0, 0.45);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    white-space: pre-wrap;
-    word-break: break-word;
-}
-
-.anima-modal-footer {
-    padding: 10px 16px;
-    border-top: 1px solid rgba(255, 255, 255, 0.1);
+.anima-ref-head {
     display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-}
-
-.anima-primary {
-    border-color: rgba(70, 185, 220, 0.8) !important;
-    background: rgba(40, 130, 165, 0.45) !important;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
 }

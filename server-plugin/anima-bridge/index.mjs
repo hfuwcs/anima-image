@@ -10,6 +10,9 @@ export const info = {
 
 const DATA_DIR = path.resolve(process.cwd(), 'plugins', 'anima-bridge', 'data');
 const CREDENTIALS_FILE = path.join(DATA_DIR, 'credentials.json');
+const REFS_DIR = path.join(DATA_DIR, 'refs');
+const MAX_REF_BYTES = 10 * 1024 * 1024;
+const ALLOWED_SNAPREF_MODES = ['Character & Style', 'Character', 'Style', 'Mix'];
 
 const DEFAULT_CONFIG = {
     target_url: 'http://127.0.0.1:8188',
@@ -21,11 +24,48 @@ const DEFAULT_CONFIG = {
 
 function sanitizeSlug(value, fallback = 'default') {
     const clean = String(value || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[đĐ]/g, 'd')
         .replace(/[^a-zA-Z0-9_-]/g, '_')
         .replace(/_+/g, '_')
         .replace(/^_+|_+$/g, '')
         .slice(0, 64);
     return clean || fallback;
+}
+
+function resolveRefPath(rawFilename) {
+    const name = String(rawFilename || '');
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(name) || name.includes('..')) {
+        return null;
+    }
+    const full = path.resolve(REFS_DIR, name);
+    if (!full.startsWith(REFS_DIR + path.sep)) return null;
+    return { name, full };
+}
+
+function detectImageFormat(buf) {
+    if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+        return { ext: 'png', mime: 'image/png' };
+    }
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+        return { ext: 'jpg', mime: 'image/jpeg' };
+    }
+    if (
+        buf.length >= 12
+        && buf.toString('ascii', 0, 4) === 'RIFF'
+        && buf.toString('ascii', 8, 12) === 'WEBP'
+    ) {
+        return { ext: 'webp', mime: 'image/webp' };
+    }
+    return null;
+}
+
+function mimeFromExt(filename) {
+    const lower = filename.toLowerCase();
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/png';
 }
 
 function normalizeUrl(raw) {
@@ -39,11 +79,10 @@ function normalizeUrl(raw) {
 function loadConfig() {
     try {
         if (!fs.existsSync(CREDENTIALS_FILE)) return { ...DEFAULT_CONFIG };
-        const raw = fs.readFileSync(CREDENTIALS_FILE, 'utf8');
-        const parsed = JSON.parse(raw);
+        const parsed = JSON.parse(fs.readFileSync(CREDENTIALS_FILE, 'utf8'));
         return { ...DEFAULT_CONFIG, ...parsed };
     } catch (err) {
-        console.warn('[anima-bridge] Failed to read credentials.json, using defaults:', err.message);
+        console.warn('[anima-bridge] Failed to read credentials.json:', err.message);
         return { ...DEFAULT_CONFIG };
     }
 }
@@ -73,15 +112,9 @@ function buildHeaders(cfg, extra = {}) {
 
 function classifyHttpError(res, bodyText = '') {
     const ct = (res.headers.get('content-type') || '').toLowerCase();
-    if ([301, 302, 303, 307, 308, 401, 403].includes(res.status)) {
-        return 'AUTH_ERROR';
-    }
-    if (ct.includes('text/html') && /cloudflare\s*access|cf-access/i.test(bodyText)) {
-        return 'AUTH_ERROR';
-    }
-    if ([502, 503, 504, 530].includes(res.status)) {
-        return 'TUNNEL_OFFLINE';
-    }
+    if ([301, 302, 303, 307, 308, 401, 403].includes(res.status)) return 'AUTH_ERROR';
+    if (ct.includes('text/html') && /cloudflare\s*access|cf-access/i.test(bodyText)) return 'AUTH_ERROR';
+    if ([502, 503, 504, 530].includes(res.status)) return 'TUNNEL_OFFLINE';
     return 'COMFYUI_HTTP_ERROR';
 }
 
@@ -89,9 +122,7 @@ async function readJsonBody(req) {
     if (req.body !== undefined && typeof req.body === 'object' && req.body !== null) {
         return req.body;
     }
-    if (req.readableEnded || req.complete) {
-        return {};
-    }
+    if (req.readableEnded || req.complete) return {};
     return new Promise((resolve, reject) => {
         const chunks = [];
         req.on('data', (c) => chunks.push(c));
@@ -118,6 +149,39 @@ function getUserImagesRoot(req) {
     return path.resolve(process.cwd(), 'data', 'default-user', 'user', 'images');
 }
 
+async function uploadRefToComfyUI(cfg, target, rawFilename) {
+    const resolved = resolveRefPath(rawFilename);
+    if (!resolved || !fs.existsSync(resolved.full)) {
+        const err = new Error(`Ref image not found: ${rawFilename}`);
+        err.error_type = 'REF_NOT_FOUND';
+        throw err;
+    }
+    const buf = fs.readFileSync(resolved.full);
+    const form = new FormData();
+    form.append('image', new Blob([buf], { type: mimeFromExt(resolved.name) }), resolved.name);
+    form.append('overwrite', 'true');
+
+    const res = await fetch(`${target}/upload/image`, {
+        method: 'POST',
+        headers: buildHeaders(cfg),
+        redirect: 'manual',
+        body: form,
+        signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        const err = new Error(`POST /upload/image failed (HTTP ${res.status}): ${text.slice(0, 200)}`);
+        err.error_type = classifyHttpError(res, text);
+        throw err;
+    }
+    const json = await res.json();
+    return {
+        local_filename: resolved.name,
+        name: json.name || resolved.name,
+        subfolder: json.subfolder || '',
+    };
+}
+
 export async function init(router) {
     router.get('/config', (_req, res) => {
         res.json(publicConfig(loadConfig()));
@@ -133,19 +197,16 @@ export async function init(router) {
                 redirect: 'manual',
                 signal: AbortSignal.timeout(8000),
             });
-
             if (!r.ok) {
                 const text = await r.text().catch(() => '');
-                const errorType = classifyHttpError(r, text);
                 return res.status(502).json({
                     ok: false,
                     status: r.status,
-                    error_type: errorType,
+                    error_type: classifyHttpError(r, text),
                     error: `Target returned HTTP ${r.status}`,
                     ...publicConfig(cfg),
                 });
             }
-
             const stats = await r.json().catch(() => null);
             if (!stats) {
                 return res.status(502).json({
@@ -156,13 +217,7 @@ export async function init(router) {
                     ...publicConfig(cfg),
                 });
             }
-
-            return res.json({
-                ok: true,
-                status: r.status,
-                system_stats: stats,
-                ...publicConfig(cfg),
-            });
+            return res.json({ ok: true, status: r.status, system_stats: stats, ...publicConfig(cfg) });
         } catch (err) {
             return res.status(502).json({
                 ok: false,
@@ -201,6 +256,72 @@ export async function init(router) {
         }
     });
 
+    // ---- Reference image endpoints ----
+    router.post('/refs/upload', async (req, res) => {
+        try {
+            const body = await readJsonBody(req);
+            const dataUrl = String(body.data_url || '');
+            const commaIdx = dataUrl.indexOf(',');
+            const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+            if (!base64) {
+                return res.status(400).json({ ok: false, error: 'Thiếu dữ liệu ảnh base64' });
+            }
+
+            const buf = Buffer.from(base64, 'base64');
+            if (buf.length === 0) {
+                return res.status(400).json({ ok: false, error: 'Dữ liệu ảnh không hợp lệ' });
+            }
+            if (buf.length > MAX_REF_BYTES) {
+                return res.status(413).json({ ok: false, error: 'Ảnh tham chiếu vượt quá 10 MB' });
+            }
+
+            const fmt = detectImageFormat(buf);
+            if (!fmt) {
+                return res.status(400).json({ ok: false, error: 'Chỉ hỗ trợ PNG, JPEG hoặc WebP hợp lệ' });
+            }
+
+            const prefix = sanitizeSlug(body.prefix || 'ref', 'ref').slice(0, 28);
+            const refId = `${prefix}_${crypto.randomBytes(3).toString('hex')}`;
+            const filename = `${refId}.${fmt.ext}`;
+            fs.mkdirSync(REFS_DIR, { recursive: true });
+            fs.writeFileSync(path.join(REFS_DIR, filename), buf);
+
+            return res.json({
+                ok: true,
+                ref_id: refId,
+                filename,
+                size: buf.length,
+                url: `/api/plugins/anima-bridge/refs/${filename}`,
+            });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err.message || String(err) });
+        }
+    });
+
+    router.get('/refs/:filename', (req, res) => {
+        const resolved = resolveRefPath(req.params.filename);
+        if (!resolved || !fs.existsSync(resolved.full)) {
+            return res.status(404).json({ ok: false, error: 'Ref not found' });
+        }
+        res.setHeader('Content-Type', mimeFromExt(resolved.name));
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.send(fs.readFileSync(resolved.full));
+    });
+
+    router.delete('/refs/:filename', (req, res) => {
+        const resolved = resolveRefPath(req.params.filename);
+        if (!resolved) {
+            return res.status(400).json({ ok: false, error: 'Invalid filename' });
+        }
+        if (!fs.existsSync(resolved.full)) {
+            return res.status(404).json({ ok: false, error: 'Ref not found' });
+        }
+        fs.unlinkSync(resolved.full);
+        return res.json({ ok: true, filename: resolved.name });
+    });
+
+    // ---- Generate ----
     router.post('/generate', async (req, res) => {
         const cfg = loadConfig();
         try {
@@ -216,10 +337,27 @@ export async function init(router) {
                 : Math.floor(Math.random() * 2147483647);
             const width = Math.min(2048, Math.max(128, Number(body.width) || 512));
             const height = Math.min(2048, Math.max(128, Number(body.height) || 320));
-            const steps = Math.max(1, Number(body.steps) || 4);
-            const cfgScale = Number.isFinite(Number(body.cfg)) ? Number(body.cfg) : 2.0;
+            const steps = Math.max(1, Number(body.steps) || 30);
+            const cfgScale = Number.isFinite(Number(body.cfg)) ? Number(body.cfg) : 2.3;
+            const sampler = String(body.sampler || 'hybrid');
+            const scheduler = String(body.scheduler || 'beta');
 
-            // Prototype payload (workflow template + node_map sẽ thay ở phase sau)
+            let snaprefParams = null;
+            const uploadedRefs = [];
+            if (workflowType === 'anima_snapref_v3') {
+                const sp = body.snapref_params || {};
+                const rawFidelity = Number(sp.fidelity);
+                snaprefParams = {
+                    mode: ALLOWED_SNAPREF_MODES.includes(sp.mode) ? sp.mode : 'Character & Style',
+                    two_characters: Boolean(sp.two_characters),
+                    fidelity: Number.isFinite(rawFidelity) ? Math.min(1, Math.max(0.5, rawFidelity)) : 0.9,
+                };
+                const refList = Array.isArray(body.refs) ? body.refs.filter(Boolean).slice(0, 2) : [];
+                for (const refFilename of refList) {
+                    uploadedRefs.push(await uploadRefToComfyUI(cfg, target, refFilename));
+                }
+            }
+
             const promptPayload = {
                 _mock_meta: {
                     workflow_type: workflowType,
@@ -230,21 +368,20 @@ export async function init(router) {
                     height,
                     steps,
                     cfg: cfgScale,
+                    sampler,
+                    scheduler,
+                    snapref_params: snaprefParams,
+                    uploaded_refs: uploadedRefs,
                 },
             };
 
-            // 1. POST /prompt
             const submitRes = await fetch(`${target}/prompt`, {
                 method: 'POST',
                 headers: buildHeaders(cfg, { 'Content-Type': 'application/json' }),
                 redirect: 'manual',
-                body: JSON.stringify({
-                    prompt: promptPayload,
-                    client_id: crypto.randomUUID(),
-                }),
+                body: JSON.stringify({ prompt: promptPayload, client_id: crypto.randomUUID() }),
                 signal: AbortSignal.timeout(15000),
             });
-
             if (!submitRes.ok) {
                 const text = await submitRes.text().catch(() => '');
                 return res.status(502).json({
@@ -272,7 +409,6 @@ export async function init(router) {
                 });
             }
 
-            // 2. Poll GET /history/{prompt_id}
             const deadline = Date.now() + cfg.timeout_ms;
             let imageMeta = null;
             while (Date.now() < deadline) {
@@ -290,7 +426,6 @@ export async function init(router) {
                         error: `GET /history failed (HTTP ${histRes.status})`,
                     });
                 }
-
                 const histJson = await histRes.json();
                 const entry = histJson?.[promptId];
                 if (entry) {
@@ -301,8 +436,7 @@ export async function init(router) {
                             error: JSON.stringify(entry.status),
                         });
                     }
-                    const outputs = Object.values(entry.outputs || {});
-                    for (const out of outputs) {
+                    for (const out of Object.values(entry.outputs || {})) {
                         if (Array.isArray(out?.images) && out.images.length > 0) {
                             imageMeta = out.images[0];
                             break;
@@ -321,7 +455,6 @@ export async function init(router) {
                 });
             }
 
-            // 3. GET /view
             const qs = new URLSearchParams({
                 filename: imageMeta.filename,
                 subfolder: imageMeta.subfolder || '',
@@ -343,8 +476,6 @@ export async function init(router) {
             }
 
             const imgBuffer = Buffer.from(await viewRes.arrayBuffer());
-
-            // 4. Lưu vào thư mục /user/images/anima_gen/<safe_chat_id>/
             const imagesRoot = getUserImagesRoot(req);
             const baseDir = path.resolve(imagesRoot, 'anima_gen');
             const safeChat = sanitizeSlug(body.chat_id, 'default_chat');
@@ -357,11 +488,10 @@ export async function init(router) {
             const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString('hex')}.png`;
             fs.writeFileSync(path.join(targetDir, outFilename), imgBuffer);
 
-            const imageUrl = `/user/images/anima_gen/${safeChat}/${outFilename}`;
             return res.json({
                 ok: true,
                 prompt_id: promptId,
-                image_url: imageUrl,
+                image_url: `/user/images/anima_gen/${safeChat}/${outFilename}`,
                 filename: outFilename,
                 workflow_type: workflowType,
                 seed,
@@ -369,20 +499,24 @@ export async function init(router) {
                 height,
                 steps,
                 cfg: cfgScale,
+                sampler,
+                scheduler,
+                snapref_params: snaprefParams,
+                refs_used: uploadedRefs.map((r) => r.local_filename),
                 positive_prompt: positivePrompt,
                 negative_prompt: negativePrompt,
                 created_at: new Date().toISOString(),
             });
         } catch (err) {
-            return res.status(500).json({
+            return res.status(err.error_type ? 502 : 500).json({
                 ok: false,
-                error_type: 'BRIDGE_ERROR',
+                error_type: err.error_type || 'BRIDGE_ERROR',
                 error: err.message || String(err),
             });
         }
     });
 
-    router.post('/cancel/:prompt_id', async (req, res) => {
+    router.post('/cancel/:prompt_id', async (_req, res) => {
         const cfg = loadConfig();
         try {
             const target = normalizeUrl(cfg.target_url);
@@ -401,6 +535,4 @@ export async function init(router) {
     console.log('[anima-bridge] Server plugin initialized at /api/plugins/anima-bridge/*');
 }
 
-export async function exit() {
-    // Cleanup hook
-}
+export async function exit() {}
