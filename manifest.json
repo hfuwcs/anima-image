@@ -1,0 +1,11 @@
+{
+    "display_name": "Anima Image (Prototype)",
+    "loading_order": 50,
+    "requires": [],
+    "optional": [],
+    "js": "extension/index.js",
+    "css": "extension/style.css",
+    "author": "local-dev",
+    "version": "0.1.0",
+    "auto_update": false
+}

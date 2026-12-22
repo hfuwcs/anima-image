@@ -1,0 +1,6 @@
+node_modules/
+data/
+**/data/
+credentials.json
+*.log
+.DS_Store
