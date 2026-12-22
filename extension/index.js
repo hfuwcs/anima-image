@@ -1,5 +1,9 @@
 (() => {
+  /* ==========================================================================
+     Constants & Configuration
+     ========================================================================== */
   const EXT_KEY = "anima_image";
+  const EXT_VERSION = "0.4.0";
   const PLUGIN_BASE = "/api/plugins/anima-bridge";
   const MAX_REF_BYTES = 10 * 1024 * 1024;
 
@@ -43,617 +47,25 @@
     },
   ];
 
-  function countPromptTags(text) {
-    const tagBlock =
-      String(text || "")
-        .trim()
-        .split(/\r?\n\s*\r?\n/)[0] || "";
-    return tagBlock
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean).length;
-  }
+  const ASPECT_PRESETS = [
+    { label: "512×320 Test", width: 512, height: 320 },
+    { label: "832×1216 Dọc", width: 832, height: 1216 },
+    { label: "1024×1024 Vuông", width: 1024, height: 1024 },
+    { label: "1216×832 Ngang", width: 1216, height: 832 },
+  ];
 
-  function getAllRegisteredRefs() {
-    const out = [];
-    for (const ch of getSettings().characters || []) {
-      for (const r of ch.refs || []) {
-        if (!r?.filename) continue;
-        out.push({
-          char_id: ch.id,
-          char_name: ch.name || ch.id,
-          ref_id: r.ref_id || r.filename,
-          filename: r.filename,
-          wearing_note: r.wearing_note || "",
-        });
-      }
-    }
-    return out;
-  }
-
-  function createSceneDraft(index, snippet = "", workflowType = "anima_t2i") {
-    const preset =
-      workflowType === "anima_snapref_v3"
-        ? SAMPLER_PRESETS[1]
-        : SAMPLER_PRESETS[0];
-    return {
-      selected: true,
-      scene_index: index,
-      workflow_type: workflowType,
-      preset_id: preset.id,
-      sampler: preset.sampler,
-      scheduler: preset.scheduler,
-      cfg: preset.cfg,
-      steps: preset.steps,
-      width: 512,
-      height: 320,
-      seed: -1,
-      mode: "Character & Style",
-      two_characters: false,
-      fidelity: 0.9,
-      ref_1: "",
-      ref_2: "",
-      positive_prompt: `1girl, solo, test scene ${index}, ${snippet.slice(0, 60)}`,
-      negative_prompt:
-        getSettings().default_negative_prompt || DEFAULT_NEGATIVE_PROMPT,
-    };
-  }
   const POS_RANK = { left: 0, center: 1, right: 2, background: 3 };
   const SCORE_STRIP_CKPTS = ["anima-aesthetic-v1.1", "anima-2.9b-preview-v1"];
-
-  function getConnectionProfiles() {
-    const profiles = getCtx()?.extensionSettings?.connectionManager?.profiles;
-    return Array.isArray(profiles) ? profiles : [];
-  }
-
-  function extractJsonObject(rawText) {
-    const cleaned = String(rawText || "")
-      .replace(/<think>[\s\S]*?<\/think>/gi, "")
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/i, "")
-      .trim();
-    try {
-      return JSON.parse(cleaned);
-    } catch {
-      const start = cleaned.indexOf("{");
-      const end = cleaned.lastIndexOf("}");
-      if (start >= 0 && end > start) {
-        return JSON.parse(cleaned.slice(start, end + 1));
-      }
-      throw new Error(
-        "Không trích xuất được JSON hợp lệ từ phản hồi Orchestrator.",
-      );
-    }
-  }
-
-  function validateOrchestratorOutput(obj, registry) {
-    const errors = [];
-    if (
-      !obj ||
-      typeof obj !== "object" ||
-      !Array.isArray(obj.scenes) ||
-      obj.scenes.length === 0
-    ) {
-      return {
-        ok: false,
-        errors: ['"scenes" phải là mảng có ít nhất 1 phần tử.'],
-      };
-    }
-    const charMap = new Map((registry || []).map((c) => [c.id, c]));
-
-    obj.scenes.forEach((sc, si) => {
-      if (!sc || typeof sc !== "object") {
-        errors.push(`scenes[${si}] không phải object.`);
-        return;
-      }
-      if (!Array.isArray(sc.characters)) {
-        errors.push(`scenes[${si}].characters phải là mảng.`);
-        return;
-      }
-      sc.characters.forEach((c, ci) => {
-        if (!c || typeof c !== "object") {
-          errors.push(`scenes[${si}].characters[${ci}] không phải object.`);
-          return;
-        }
-        if (c.character_id !== null && c.character_id !== undefined) {
-          const rec = charMap.get(c.character_id);
-          if (!rec) {
-            errors.push(
-              `scenes[${si}].characters[${ci}].character_id "${c.character_id}" không tồn tại trong Registry.`,
-            );
-          } else if (
-            c.matched_ref_id !== null &&
-            c.matched_ref_id !== undefined
-          ) {
-            const hasRef = (rec.refs || []).some(
-              (r) => r.ref_id === c.matched_ref_id,
-            );
-            if (!hasRef) {
-              errors.push(
-                `scenes[${si}].characters[${ci}].matched_ref_id "${c.matched_ref_id}" không thuộc nhân vật "${rec.id}".`,
-              );
-            }
-          }
-        } else if (
-          c.matched_ref_id !== null &&
-          c.matched_ref_id !== undefined
-        ) {
-          errors.push(
-            `scenes[${si}].characters[${ci}] có matched_ref_id nhưng character_id là null.`,
-          );
-        }
-      });
-    });
-
-    return { ok: errors.length === 0, errors };
-  }
-
-  // Tầng 2: Deterministic Router & Context Builder (0 token)
-  function routeScene(scene, registry, options = {}) {
-    const mode = options.modeOverride || "Character & Style";
-    const keepStyleInSnapRef = mode === "Character";
-    const charMap = new Map((registry || []).map((c) => [c.id, c]));
-
-    const resolved = (scene.characters || []).map((c) => {
-      const rec = c.character_id ? charMap.get(c.character_id) || null : null;
-      const ref =
-        rec && c.matched_ref_id
-          ? (rec.refs || []).find((r) => r.ref_id === c.matched_ref_id) || null
-          : null;
-      return { raw: c, rec, ref };
-    });
-
-    const withRef = resolved.filter((x) => x.ref !== null);
-    const useT2I =
-      scene.use_ref_recommended === false ||
-      withRef.length === 0 ||
-      resolved.length > 2;
-
-    const baseEnv = {
-      action_and_pose: String(scene.action_and_pose || ""),
-      environment_3_layers: scene.environment_3_layers || {
-        foreground: "",
-        midground: "",
-        background: "",
-      },
-      lighting_and_mood: String(scene.lighting_and_mood || ""),
-      camera_framing: String(scene.camera_framing || ""),
-      rating: String(scene.rating || "safe"),
-    };
-    const characterIds = Array.from(
-      new Set(resolved.filter((x) => x.rec).map((x) => x.rec.id)),
-    );
-
-    if (useT2I) {
-      const preset = SAMPLER_PRESETS[0]; // HYBRID CFG 4.0
-      return {
-        scene_index: scene.scene_index || 1,
-        workflow_type: "anima_t2i",
-        guide_key: "t2i_guide_text",
-        preset_id: preset.id,
-        sampler: preset.sampler,
-        scheduler: preset.scheduler,
-        cfg: preset.cfg,
-        steps: preset.steps,
-        snapref_params: null,
-        refs: [],
-        character_ids: characterIds,
-        worker_payload: {
-          workflow: "anima_t2i",
-          characters: resolved.map((x) => ({
-            display_name: x.raw.display_name || x.rec?.name || "character",
-            position_hint: x.raw.position_hint || "center",
-            identity_tags: x.rec?.identity_tags || "",
-            style_tags: x.rec?.style_tags || "",
-            current_outfit_description: x.raw.current_outfit_description || "",
-          })),
-          ...baseEnv,
-        },
-      };
-    }
-
-    // Nhánh SnapRef v3 (1 hoặc 2 nhân vật, có ít nhất 1 ref)
-    const preset = SAMPLER_PRESETS[1]; // euler_ancestral_cfg_pp + beta CFG 2.3
-    const sortedWithRef = [...withRef].sort(
-      (a, b) =>
-        (POS_RANK[a.raw.position_hint] ?? 1) -
-        (POS_RANK[b.raw.position_hint] ?? 1),
-    );
-    const twoChars = resolved.length === 2;
-    const allRefsMatchOutfit = sortedWithRef.every((x) =>
-      Boolean(x.raw.outfit_matches_ref),
-    );
-    const fidelity = allRefsMatchOutfit ? 0.9 : 0.65;
-    const refs = sortedWithRef.slice(0, 2).map((x) => x.ref.filename);
-
-    const payloadChars = resolved.map((x) => {
-      const hasRef = x.ref !== null;
-      const outfitMatches = hasRef && Boolean(x.raw.outfit_matches_ref);
-      const refSlot = hasRef ? sortedWithRef.indexOf(x) + 1 : null;
-      const entry = {
-        display_name: x.raw.display_name || x.rec?.name || "character",
-        position_hint: x.raw.position_hint || "center",
-        has_ref: hasRef,
-        ref_slot: refSlot,
-      };
-      if (!hasRef) {
-        // Nhân vật không có ref trong cảnh 2 người -> giữ identity + outfit
-        entry.identity_tags = x.rec?.identity_tags || "";
-        entry.current_outfit_description =
-          x.raw.current_outfit_description || "";
-      } else if (!outfitMatches) {
-        // Đổi đồ -> bỏ identity, nạp cờ OUTFIT_SWAP_MODE + trang phục mới
-        entry.outfit_swap_mode = true;
-        entry.current_outfit_description =
-          x.raw.current_outfit_description || "";
-      }
-      if (keepStyleInSnapRef && x.rec?.style_tags) {
-        entry.style_tags = x.rec.style_tags;
-      }
-      return entry;
-    });
-
-    return {
-      scene_index: scene.scene_index || 1,
-      workflow_type: "anima_snapref_v3",
-      guide_key: "snapref_guide_text",
-      preset_id: preset.id,
-      sampler: preset.sampler,
-      scheduler: preset.scheduler,
-      cfg: preset.cfg,
-      steps: preset.steps,
-      snapref_params: {
-        mode,
-        two_characters: twoChars,
-        fidelity,
-      },
-      refs,
-      character_ids: characterIds,
-      worker_payload: {
-        workflow: "anima_snapref_v3",
-        snapref_mode: mode,
-        two_characters: twoChars,
-        outfit_swap_mode: !allRefsMatchOutfit,
-        characters: payloadChars,
-        ...baseEnv,
-      },
-    };
-  }
-
-  function stripScoreTags(prompt, checkpoint) {
-    const lower = String(checkpoint || "").toLowerCase();
-    if (!SCORE_STRIP_CKPTS.some((k) => lower.includes(k))) {
-      return { text: String(prompt || "").trim(), removed: [] };
-    }
-    const removed = [];
-    const kept = String(prompt || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter((tag) => {
-        if (!tag) return false;
-        if (/^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(tag)) {
-          removed.push(tag);
-          return false;
-        }
-        return true;
-      });
-    return { text: kept.join(", "), removed };
-  }
-
-  function stripCodeFences(s) {
-    return String(s || "")
-      .replace(/^\s*`{3,}[a-z0-9_-]*\s*/i, "")
-      .replace(/\s*`{3,}\s*$/i, "")
-      .replace(/^\s*`{3,}[a-z0-9_-]*\s*$/gm, "")
-      .trim();
-  }
-
-  function parseWorkerOutput(rawText, activeCheckpoint, workflowType) {
-    const cleaned = String(rawText || "")
-      .replace(/<think>[\s\S]*?<\/think>/gi, "")
-      .trim();
-    const m = cleaned.match(
-      /(?:\*\*)?POSITIVE:(?:\*\*)?\s*([\s\S]*?)(?:\r?\n\s*(?:---\s*\r?\n\s*)?(?:\*\*)?NEGATIVE:(?:\*\*)?\s*([\s\S]*))?$/i,
-    );
-    if (!m || !m[1]?.trim()) {
-      return {
-        ok: false,
-        error: "Không tìm thấy khối POSITIVE: trong phản hồi Worker.",
-      };
-    }
-    const rawPos = stripCodeFences(m[1]);
-    if (!rawPos) {
-      return {
-        ok: false,
-        error: "Khối POSITIVE: rỗng sau khi loại bỏ code fence.",
-      };
-    }
-    const rawNeg =
-      stripCodeFences(m[2] || "") ||
-      getSettings().default_negative_prompt ||
-      DEFAULT_NEGATIVE_PROMPT;
-    const { text: positive, removed } = stripScoreTags(
-      rawPos,
-      activeCheckpoint,
-    );
-    const tagCount = countPromptTags(positive);
-    const tagLimit = workflowType === "anima_snapref_v3" ? 40 : 48;
-    return {
-      ok: true,
-      positive,
-      negative: rawNeg,
-      stripped_score_tags: removed,
-      tag_count: tagCount,
-      tag_limit: tagLimit,
-      over_limit: tagCount > tagLimit,
-    };
-  }
-
-  // Vị trí: thêm NGAY TRƯỚC dòng globalThis.__animaDebug = { ... };
-
-  function extractLlmText(res) {
-    if (typeof res === "string") return res;
-    if (typeof res?.content === "string") return res.content;
-    const alt = res?.choices?.[0]?.message?.content;
-    if (typeof alt === "string") return alt;
-    return "";
-  }
-
-  async function callProfileLLM(
-    profileId,
-    messages,
-    signal,
-    maxTokens = undefined,
-  ) {
-    const ctx = getCtx();
-    const svc = ctx?.ConnectionManagerRequestService;
-    if (!svc?.sendRequest) {
-      throw new Error(
-        "Không tìm thấy ConnectionManagerRequestService (kiểm tra ST Connection Manager extension đã bật chưa).",
-      );
-    }
-    if (!profileId) {
-      throw new Error(
-        "Chưa chọn Connection Profile trong Settings → Anima Image.",
-      );
-    }
-    const profile = getConnectionProfiles().find((p) => p.id === profileId);
-    if (!profile) {
-      throw new Error(`Không tìm thấy Connection Profile ID "${profileId}".`);
-    }
-    if (!profile.api) {
-      throw new Error(
-        `Profile "${profile.name || profileId}" chưa cấu hình API (mở Connection Manager kiểm tra lại).`,
-      );
-    }
-
-    const res = await svc.sendRequest(profileId, messages, maxTokens, {
-      stream: false,
-      signal,
-      extractData: true,
-      includePreset: true,
-      includeInstruct: false,
-    });
-    const text = extractLlmText(res).trim();
-    if (!text) {
-      const hasReasoning = Boolean(
-        res?.reasoning || res?.choices?.[0]?.message?.reasoning,
-      );
-      const reason = hasReasoning
-        ? "Model đã dùng hết max_tokens cho reasoning."
-        : "Model trả về phản hồi rỗng.";
-      throw new Error(`LLM profile "${profile.name || profileId}": ${reason}`);
-    }
-    return text;
-  }
-
-  function buildOrchestratorMessages(mesId) {
-    const ctx = getCtx();
-    const settings = getSettings();
-    const targetMsg = ctx?.chat?.[mesId];
-    if (!targetMsg) throw new Error(`Không tìm thấy tin nhắn #${mesId}.`);
-
-    const winSize = Math.max(0, Number(settings.context_window_messages) || 0);
-    const recent = [];
-    for (let i = mesId - 1; i >= 0 && recent.length < winSize; i--) {
-      const m = ctx.chat[i];
-      if (!m || m.is_system) continue;
-      const speaker = m.is_user ? ctx.name1 || "User" : m.name || "Character";
-      recent.unshift(`[${speaker}]: ${String(m.mes || "").trim()}`);
-    }
-
-    // Chỉ gửi id, name, aliases, character_definition và refs rút gọn (không gửi identity_tags / style_tags / guides)
-    const characterIndex = (settings.characters || []).map((ch) => {
-      const defText =
-        String(ch.character_definition || "").trim() ||
-        extractCardDefinition(getStCardByAvatar(ch.st_avatar));
-      return {
-        id: ch.id,
-        name: ch.name,
-        aliases: Array.isArray(ch.aliases) ? ch.aliases : [],
-        character_definition: defText,
-        refs: (ch.refs || []).map((r) => ({
-          ref_id: r.ref_id,
-          wearing_note: r.wearing_note || "",
-        })),
-      };
-    });
-
-    const systemPrompt = [
-      "You are a visual scene director for anime illustration generation.",
-      "Analyze ONLY the target message (using recent messages solely for context and outfit changes).",
-      "Rules:",
-      "1. Split into multiple scenes only when there are distinct moments, locations, or focal compositions.",
-      "2. Never invent hardcoded default outfits. Derive current_outfit_description dynamically from character_definition and recent context.",
-      '3. Only set character_id to an exact "id" from character_index, or null for unlisted/side characters.',
-      '4. Only set matched_ref_id to an exact "ref_id" belonging to that character, or null if none fit.',
-      "5. Set outfit_matches_ref=true ONLY if current_outfit_description matches that ref's wearing_note; otherwise false.",
-      '6. Use position_hint ("left"|"center"|"right"|"background") so 2-character scenes have clear left/right staging.',
-      "7. Output STRICT JSON ONLY matching the schema below (no prose outside JSON).",
-      "Schema:",
-      JSON.stringify({
-        scenes: [
-          {
-            scene_index: 1,
-            characters: [
-              {
-                character_id: "string | null",
-                display_name: "string",
-                position_hint: "left | center | right | background",
-                current_outfit_description: "string",
-                matched_ref_id: "string | null",
-                outfit_matches_ref: true,
-              },
-            ],
-            use_ref_recommended: true,
-            action_and_pose: "string",
-            environment_3_layers: {
-              foreground: "string",
-              midground: "string",
-              background: "string",
-            },
-            lighting_and_mood: "string",
-            camera_framing: "string",
-            rating: "safe | sensitive | nsfw",
-          },
-        ],
-      }),
-    ].join("\n");
-
-    const targetSpeaker = targetMsg.is_user
-      ? ctx.name1 || "User"
-      : targetMsg.name || "Character";
-    const userPayload = {
-      character_index: characterIndex,
-      recent_context: recent,
-      target_message: `[${targetSpeaker}]: ${String(targetMsg.mes || "").trim()}`,
-    };
-
-    return [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: JSON.stringify(userPayload, null, 2) },
-    ];
-  }
-
-  // Tầng 1: Orchestrator (parse JSON + validate + retry tối đa 1 lần)
-  async function runOrchestrator(mesId, signal) {
-    const settings = getSettings();
-    const profileId = settings.orchestrator_profile_id;
-    const registry = settings.characters || [];
-    const baseMessages = buildOrchestratorMessages(mesId);
-
-    let lastError = "";
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const messages =
-        attempt === 0
-          ? baseMessages
-          : [
-              ...baseMessages,
-              {
-                role: "user",
-                content: `Your previous response failed JSON/schema validation:\n${lastError}\nReturn ONLY corrected strict JSON matching the schema.`,
-              },
-            ];
-      const raw = await callProfileLLM(profileId, messages, signal);
-      try {
-        const parsed = extractJsonObject(raw);
-        const validation = validateOrchestratorOutput(parsed, registry);
-        if (validation.ok) return { parsed, raw, attempts: attempt + 1 };
-        lastError = validation.errors.join("; ");
-      } catch (err) {
-        lastError = err.message || String(err);
-      }
-    }
-    throw new Error(`Orchestrator lỗi JSON/schema sau 2 lần thử: ${lastError}`);
-  }
-
-  function buildWorkerMessages(routedScene) {
-    const settings = getSettings();
-    const guideText = String(settings[routedScene.guide_key] || "").trim();
-    if (!guideText) {
-      const name =
-        routedScene.guide_key === "snapref_guide_text"
-          ? "anima-snapref-en.txt"
-          : "anima-t2i-en.txt";
-      throw new Error(`Chưa nạp guide "${name}" trong Settings → Anima Image.`);
-    }
-
-    const systemPrompt = [
-      guideText,
-      "",
-      "---",
-      `ACTIVE_CHECKPOINT: ${settings.active_checkpoint}`,
-      "OUTPUT FORMAT (strict, no extra commentary):",
-      "POSITIVE: <final positive prompt>",
-      "NEGATIVE: <final negative prompt>",
-    ].join("\n");
-
-    return [
-      { role: "system", content: systemPrompt },
-      {
-        role: "user",
-        content: JSON.stringify(routedScene.worker_payload, null, 2),
-      },
-    ];
-  }
-
-  // Tầng 3: Worker Prompt Writer
-  async function runWorkerForScene(routedScene, signal) {
-    const settings = getSettings();
-    const profileId = settings.worker_profile_id;
-    const messages = buildWorkerMessages(routedScene);
-    const raw = await callProfileLLM(profileId, messages, signal);
-    const parsed = parseWorkerOutput(
-      raw,
-      settings.active_checkpoint,
-      routedScene.workflow_type,
-    );
-    if (!parsed.ok) {
-      throw new Error(
-        `Worker lỗi định dạng đầu ra (Scene ${routedScene.scene_index}): ${parsed.error}`,
-      );
-    }
-    return { ...parsed, raw };
-  }
-
-  async function runFullPipeline(mesId, { signal, onProgress } = {}) {
-    const settings = getSettings();
-    onProgress?.(
-      "Tầng 1: Đang gọi Orchestrator phân tích cảnh & trang phục...",
-    );
-    const orch = await runOrchestrator(mesId, signal);
-
-    const results = [];
-    const total = orch.parsed.scenes.length;
-    for (let i = 0; i < total; i++) {
-      const rawScene = { ...orch.parsed.scenes[i], scene_index: i + 1 };
-      const routed = routeScene(rawScene, settings.characters || []);
-      onProgress?.(
-        `Tầng 3: Đang viết prompt Scene ${i + 1}/${total} (${routed.workflow_type})...`,
-      );
-      const worker = await runWorkerForScene(routed, signal);
-      results.push({ rawScene, routed, worker });
-    }
-    return { orchestrator: orch, scenes: results };
-  }
-
-  //chore: delete after debug
-  globalThis.__animaDebug = {
-    extractJsonObject,
-    validateOrchestratorOutput,
-    routeScene,
-    parseWorkerOutput,
-    getConnectionProfiles,
-    buildOrchestratorMessages,
-    runOrchestrator,
-    runWorkerForScene,
-    runFullPipeline,
-  };
 
   let editingState = null;
   let initialized = false;
   let fieldSeq = 0;
+  let decorateTimer = null;
+  let toastTimer = null;
 
+  /* ==========================================================================
+     Context, Settings & API Helpers
+     ========================================================================== */
   function getCtx() {
     return globalThis.SillyTavern?.getContext?.() || null;
   }
@@ -667,6 +79,25 @@
     if (isJson) headers["Content-Type"] = "application/json";
     else delete headers["Content-Type"];
     return headers;
+  }
+
+  async function apiFetch(path, { method = "GET", json, signal } = {}) {
+    const hasBody = json !== undefined;
+    const res = await fetch(`${PLUGIN_BASE}${path}`, {
+      method,
+      headers: getAuthHeaders(hasBody),
+      body: hasBody ? JSON.stringify(json) : undefined,
+      signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      const code = data?.error_type ? `[${data.error_type}] ` : "";
+      const err = new Error(`${code}${data?.error || `HTTP ${res.status}`}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
   }
 
   function getSettings() {
@@ -767,47 +198,6 @@
     });
   }
 
-  function el(tag, attrs = {}, children = []) {
-    const node = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs)) {
-      if (k === "className") node.className = v;
-      else if (k === "text") node.textContent = v;
-      else if (k === "value") node.value = v;
-      else if (k === "checked") node.checked = Boolean(v);
-      else if (k === "disabled") node.disabled = Boolean(v);
-      else if (k === "selected") node.selected = Boolean(v);
-      else if (k === "hidden") node.hidden = Boolean(v);
-      else if (k === "multiple") node.multiple = Boolean(v);
-      else if (k.startsWith("on") && typeof v === "function") {
-        node.addEventListener(k.slice(2).toLowerCase(), v);
-      } else {
-        node.setAttribute(k, String(v));
-      }
-    }
-    for (const child of children) {
-      if (child) node.appendChild(child);
-    }
-    return node;
-  }
-
-  function makeField(labelText, control, className = "anima-field") {
-    const id = control.id || `anima-field-${++fieldSeq}`;
-    control.id = id;
-    return el("div", { className }, [
-      el("label", { for: id, text: labelText }),
-      control,
-    ]);
-  }
-
-  function makeCheckboxRow(labelText, checkbox) {
-    const id = checkbox.id || `anima-field-${++fieldSeq}`;
-    checkbox.id = id;
-    return el("div", { className: "anima-checkbox-row" }, [
-      checkbox,
-      el("label", { for: id, text: labelText }),
-    ]);
-  }
-
   function getStCharacters() {
     const list = getCtx()?.characters;
     return Array.isArray(list) ? list : [];
@@ -838,7 +228,726 @@
     return [desc, pers].filter(Boolean).join("\n\n");
   }
 
-  // ---- Render ảnh nhúng cuối tin nhắn ----
+  function getAllRegisteredRefs() {
+    const out = [];
+    for (const ch of getSettings().characters || []) {
+      for (const r of ch.refs || []) {
+        if (!r?.filename) continue;
+        out.push({
+          char_id: ch.id,
+          char_name: ch.name || ch.id,
+          ref_id: r.ref_id || r.filename,
+          filename: r.filename,
+          wearing_note: r.wearing_note || "",
+        });
+      }
+    }
+    return out;
+  }
+
+  function countPromptTags(text) {
+    const tagBlock =
+      String(text || "")
+        .trim()
+        .split(/\r?\n\s*\r?\n/)[0] || "";
+    return tagBlock
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean).length;
+  }
+
+  function createSceneDraft(index, snippet = "", workflowType = "anima_t2i") {
+    const preset =
+      workflowType === "anima_snapref_v3"
+        ? SAMPLER_PRESETS[1]
+        : SAMPLER_PRESETS[0];
+    return {
+      selected: true,
+      scene_index: index,
+      workflow_type: workflowType,
+      preset_id: preset.id,
+      sampler: preset.sampler,
+      scheduler: preset.scheduler,
+      cfg: preset.cfg,
+      steps: preset.steps,
+      width: 512,
+      height: 320,
+      seed: -1,
+      mode: "Character & Style",
+      two_characters: false,
+      fidelity: 0.9,
+      ref_1: "",
+      ref_2: "",
+      positive_prompt: `1girl, solo, test scene ${index}, ${snippet.slice(0, 60)}`,
+      negative_prompt:
+        getSettings().default_negative_prompt || DEFAULT_NEGATIVE_PROMPT,
+    };
+  }
+
+  /* ==========================================================================
+     DOM, Toast & Modal Helpers
+     ========================================================================== */
+  function el(tag, attrs = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null) continue;
+      if (k === "className") node.className = v;
+      else if (k === "text") node.textContent = v;
+      else if (k === "value") node.value = v;
+      else if (k === "checked") node.checked = Boolean(v);
+      else if (k === "disabled") node.disabled = Boolean(v);
+      else if (k === "selected") node.selected = Boolean(v);
+      else if (k === "hidden") node.hidden = Boolean(v);
+      else if (k === "multiple") node.multiple = Boolean(v);
+      else if (k === "open") node.open = Boolean(v);
+      else if (k.startsWith("on") && typeof v === "function") {
+        node.addEventListener(k.slice(2).toLowerCase(), v);
+      } else {
+        node.setAttribute(k, String(v));
+      }
+    }
+    for (const child of children) {
+      if (child) node.appendChild(child);
+    }
+    return node;
+  }
+
+  function makeField(labelText, control, className = "anima-field") {
+    const id = control.id || `anima-field-${++fieldSeq}`;
+    control.id = id;
+    return el("div", { className }, [
+      el("label", { for: id, text: labelText }),
+      control,
+    ]);
+  }
+
+  function makeCheckboxRow(labelText, checkbox) {
+    const id = checkbox.id || `anima-field-${++fieldSeq}`;
+    checkbox.id = id;
+    return el("div", { className: "anima-checkbox-row" }, [
+      checkbox,
+      el("label", { for: id, text: labelText }),
+    ]);
+  }
+
+  function makeAccordion(title, badgeNode, contentNodes, openByDefault = false) {
+    const details = el("details", {
+      className: "anima-accordion",
+      open: openByDefault,
+    });
+    const summary = el("summary", { className: "anima-accordion-summary" }, [
+      el("span", { className: "anima-accordion-title-wrap" }, [
+        el("span", { className: "anima-accordion-title", text: title }),
+      ]),
+      badgeNode || null,
+    ]);
+    details.appendChild(summary);
+    details.appendChild(
+      el("div", { className: "anima-accordion-content" }, contentNodes),
+    );
+    return details;
+  }
+
+  function showToast(message, type = "") {
+    clearTimeout(toastTimer);
+    document.querySelector(".anima-toast")?.remove();
+    const cls = type === "ok" ? " is-ok" : type === "err" ? " is-err" : "";
+    const toast = el("div", {
+      className: `anima-toast${cls}`,
+      role: "status",
+      "aria-live": "polite",
+      text: message,
+    });
+    document.body.appendChild(toast);
+    toastTimer = setTimeout(() => toast.remove(), 3000);
+  }
+
+  async function copyToClipboard(text, okMessage = "Đã copy!") {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast(okMessage, "ok");
+        return true;
+      }
+    } catch {
+      // Fallback for non-HTTPS LAN environments
+    }
+    try {
+      const ta = el("textarea", {
+        value: text,
+        style: "position:fixed;opacity:0;pointer-events:none;top:0;left:0",
+      });
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (ok) {
+        showToast(okMessage, "ok");
+        return true;
+      }
+    } catch {
+      // Ignore fallback error
+    }
+    return false;
+  }
+
+  function syncBodyScrollLock() {
+    const hasOverlay = Boolean(
+      document.querySelector(".anima-modal-backdrop, .anima-lightbox-backdrop"),
+    );
+    document.body.classList.toggle("anima-modal-open", hasOverlay);
+  }
+
+  /* ==========================================================================
+     AI Pipeline (Tier 1 Orchestrator -> Tier 2 Router -> Tier 3 Worker)
+     ========================================================================== */
+  function getConnectionProfiles() {
+    const profiles = getCtx()?.extensionSettings?.connectionManager?.profiles;
+    return Array.isArray(profiles) ? profiles : [];
+  }
+
+  function extractJsonObject(rawText) {
+    const cleaned = String(rawText || "")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      const start = cleaned.indexOf("{");
+      const end = cleaned.lastIndexOf("}");
+      if (start >= 0 && end > start) {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      }
+      throw new Error(
+        "Không trích xuất được JSON hợp lệ từ phản hồi Orchestrator.",
+      );
+    }
+  }
+
+  function validateOrchestratorOutput(obj, registry) {
+    const errors = [];
+    if (
+      !obj ||
+      typeof obj !== "object" ||
+      !Array.isArray(obj.scenes) ||
+      obj.scenes.length === 0
+    ) {
+      return {
+        ok: false,
+        errors: ['"scenes" phải là mảng có ít nhất 1 phần tử.'],
+      };
+    }
+    const charMap = new Map((registry || []).map((c) => [c.id, c]));
+
+    obj.scenes.forEach((sc, si) => {
+      if (!sc || typeof sc !== "object") {
+        errors.push(`scenes[${si}] không phải object.`);
+        return;
+      }
+      if (!Array.isArray(sc.characters)) {
+        errors.push(`scenes[${si}].characters phải là mảng.`);
+        return;
+      }
+      sc.characters.forEach((c, ci) => {
+        if (!c || typeof c !== "object") {
+          errors.push(`scenes[${si}].characters[${ci}] không phải object.`);
+          return;
+        }
+        if (c.character_id !== null && c.character_id !== undefined) {
+          const rec = charMap.get(c.character_id);
+          if (!rec) {
+            errors.push(
+              `scenes[${si}].characters[${ci}].character_id "${c.character_id}" không tồn tại trong Registry.`,
+            );
+          } else if (
+            c.matched_ref_id !== null &&
+            c.matched_ref_id !== undefined
+          ) {
+            const hasRef = (rec.refs || []).some(
+              (r) => r.ref_id === c.matched_ref_id,
+            );
+            if (!hasRef) {
+              errors.push(
+                `scenes[${si}].characters[${ci}].matched_ref_id "${c.matched_ref_id}" không thuộc nhân vật "${rec.id}".`,
+              );
+            }
+          }
+        } else if (
+          c.matched_ref_id !== null &&
+          c.matched_ref_id !== undefined
+        ) {
+          errors.push(
+            `scenes[${si}].characters[${ci}] có matched_ref_id nhưng character_id là null.`,
+          );
+        }
+      });
+    });
+
+    return { ok: errors.length === 0, errors };
+  }
+
+  function routeScene(scene, registry, options = {}) {
+    const mode = options.modeOverride || "Character & Style";
+    const keepStyleInSnapRef = mode === "Character";
+    const charMap = new Map((registry || []).map((c) => [c.id, c]));
+
+    const resolved = (scene.characters || []).map((c) => {
+      const rec = c.character_id ? charMap.get(c.character_id) || null : null;
+      const ref =
+        rec && c.matched_ref_id
+          ? (rec.refs || []).find((r) => r.ref_id === c.matched_ref_id) || null
+          : null;
+      return { raw: c, rec, ref };
+    });
+
+    const withRef = resolved.filter((x) => x.ref !== null);
+    const useT2I =
+      scene.use_ref_recommended === false ||
+      withRef.length === 0 ||
+      resolved.length > 2;
+
+    const baseEnv = {
+      action_and_pose: String(scene.action_and_pose || ""),
+      environment_3_layers: scene.environment_3_layers || {
+        foreground: "",
+        midground: "",
+        background: "",
+      },
+      lighting_and_mood: String(scene.lighting_and_mood || ""),
+      camera_framing: String(scene.camera_framing || ""),
+      rating: String(scene.rating || "safe"),
+    };
+    const characterIds = Array.from(
+      new Set(resolved.filter((x) => x.rec).map((x) => x.rec.id)),
+    );
+
+    if (useT2I) {
+      const preset = SAMPLER_PRESETS[0];
+      return {
+        scene_index: scene.scene_index || 1,
+        workflow_type: "anima_t2i",
+        guide_key: "t2i_guide_text",
+        preset_id: preset.id,
+        sampler: preset.sampler,
+        scheduler: preset.scheduler,
+        cfg: preset.cfg,
+        steps: preset.steps,
+        snapref_params: null,
+        refs: [],
+        character_ids: characterIds,
+        worker_payload: {
+          workflow: "anima_t2i",
+          characters: resolved.map((x) => ({
+            display_name: x.raw.display_name || x.rec?.name || "character",
+            position_hint: x.raw.position_hint || "center",
+            identity_tags: x.rec?.identity_tags || "",
+            style_tags: x.rec?.style_tags || "",
+            current_outfit_description: x.raw.current_outfit_description || "",
+          })),
+          ...baseEnv,
+        },
+      };
+    }
+
+    const preset = SAMPLER_PRESETS[1];
+    const sortedWithRef = [...withRef].sort(
+      (a, b) =>
+        (POS_RANK[a.raw.position_hint] ?? 1) -
+        (POS_RANK[b.raw.position_hint] ?? 1),
+    );
+    const twoChars = resolved.length === 2;
+    const allRefsMatchOutfit = sortedWithRef.every((x) =>
+      Boolean(x.raw.outfit_matches_ref),
+    );
+    const fidelity = allRefsMatchOutfit ? 0.9 : 0.65;
+    const refs = sortedWithRef.slice(0, 2).map((x) => x.ref.filename);
+
+    const payloadChars = resolved.map((x) => {
+      const hasRef = x.ref !== null;
+      const outfitMatches = hasRef && Boolean(x.raw.outfit_matches_ref);
+      const refSlot = hasRef ? sortedWithRef.indexOf(x) + 1 : null;
+      const entry = {
+        display_name: x.raw.display_name || x.rec?.name || "character",
+        position_hint: x.raw.position_hint || "center",
+        has_ref: hasRef,
+        ref_slot: refSlot,
+      };
+      if (!hasRef) {
+        entry.identity_tags = x.rec?.identity_tags || "";
+        entry.current_outfit_description =
+          x.raw.current_outfit_description || "";
+      } else if (!outfitMatches) {
+        entry.outfit_swap_mode = true;
+        entry.current_outfit_description =
+          x.raw.current_outfit_description || "";
+      }
+      if (keepStyleInSnapRef && x.rec?.style_tags) {
+        entry.style_tags = x.rec.style_tags;
+      }
+      return entry;
+    });
+
+    return {
+      scene_index: scene.scene_index || 1,
+      workflow_type: "anima_snapref_v3",
+      guide_key: "snapref_guide_text",
+      preset_id: preset.id,
+      sampler: preset.sampler,
+      scheduler: preset.scheduler,
+      cfg: preset.cfg,
+      steps: preset.steps,
+      snapref_params: { mode, two_characters: twoChars, fidelity },
+      refs,
+      character_ids: characterIds,
+      worker_payload: {
+        workflow: "anima_snapref_v3",
+        snapref_mode: mode,
+        two_characters: twoChars,
+        outfit_swap_mode: !allRefsMatchOutfit,
+        characters: payloadChars,
+        ...baseEnv,
+      },
+    };
+  }
+
+  function stripScoreTags(prompt, checkpoint) {
+    const lower = String(checkpoint || "").toLowerCase();
+    if (!SCORE_STRIP_CKPTS.some((k) => lower.includes(k))) {
+      return { text: String(prompt || "").trim(), removed: [] };
+    }
+    const removed = [];
+    const kept = String(prompt || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((tag) => {
+        if (!tag) return false;
+        if (/^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(tag)) {
+          removed.push(tag);
+          return false;
+        }
+        return true;
+      });
+    return { text: kept.join(", "), removed };
+  }
+
+  function stripCodeFences(s) {
+    return String(s || "")
+      .replace(/^\s*`{3,}[a-z0-9_-]*\s*/i, "")
+      .replace(/\s*`{3,}\s*$/i, "")
+      .replace(/^\s*`{3,}[a-z0-9_-]*\s*$/gm, "")
+      .trim();
+  }
+
+  function parseWorkerOutput(rawText, activeCheckpoint, workflowType) {
+    const cleaned = String(rawText || "")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .trim();
+    const m = cleaned.match(
+      /(?:\*\*)?POSITIVE:(?:\*\*)?\s*([\s\S]*?)(?:\r?\n\s*(?:---\s*\r?\n\s*)?(?:\*\*)?NEGATIVE:(?:\*\*)?\s*([\s\S]*))?$/i,
+    );
+    if (!m || !m[1]?.trim()) {
+      return {
+        ok: false,
+        error: "Không tìm thấy khối POSITIVE: trong phản hồi Worker.",
+      };
+    }
+    const rawPos = stripCodeFences(m[1]);
+    if (!rawPos) {
+      return {
+        ok: false,
+        error: "Khối POSITIVE: rỗng sau khi loại bỏ code fence.",
+      };
+    }
+    const rawNeg =
+      stripCodeFences(m[2] || "") ||
+      getSettings().default_negative_prompt ||
+      DEFAULT_NEGATIVE_PROMPT;
+    const { text: positive, removed } = stripScoreTags(
+      rawPos,
+      activeCheckpoint,
+    );
+    const tagCount = countPromptTags(positive);
+    const tagLimit = workflowType === "anima_snapref_v3" ? 40 : 48;
+    return {
+      ok: true,
+      positive,
+      negative: rawNeg,
+      stripped_score_tags: removed,
+      tag_count: tagCount,
+      tag_limit: tagLimit,
+      over_limit: tagCount > tagLimit,
+    };
+  }
+
+  function extractLlmText(res) {
+    if (typeof res === "string") return res;
+    if (typeof res?.content === "string") return res.content;
+    const alt = res?.choices?.[0]?.message?.content;
+    if (typeof alt === "string") return alt;
+    return "";
+  }
+
+  async function callProfileLLM(
+    profileId,
+    messages,
+    signal,
+    maxTokens = undefined,
+  ) {
+    const ctx = getCtx();
+    const svc = ctx?.ConnectionManagerRequestService;
+    if (!svc?.sendRequest) {
+      throw new Error(
+        "Không tìm thấy ConnectionManagerRequestService (kiểm tra ST Connection Manager extension đã bật chưa).",
+      );
+    }
+    if (!profileId) {
+      throw new Error(
+        "Chưa chọn Connection Profile trong Settings → Anima Image.",
+      );
+    }
+    const profile = getConnectionProfiles().find((p) => p.id === profileId);
+    if (!profile) {
+      throw new Error(`Không tìm thấy Connection Profile ID "${profileId}".`);
+    }
+    if (!profile.api) {
+      throw new Error(
+        `Profile "${profile.name || profileId}" chưa cấu hình API (mở Connection Manager kiểm tra lại).`,
+      );
+    }
+
+    const res = await svc.sendRequest(profileId, messages, maxTokens, {
+      stream: false,
+      signal,
+      extractData: true,
+      includePreset: true,
+      includeInstruct: false,
+    });
+    const text = extractLlmText(res).trim();
+    if (!text) {
+      const hasReasoning = Boolean(
+        res?.reasoning || res?.choices?.[0]?.message?.reasoning,
+      );
+      const reason = hasReasoning
+        ? "Model đã dùng hết max_tokens cho reasoning."
+        : "Model trả về phản hồi rỗng.";
+      throw new Error(`LLM profile "${profile.name || profileId}": ${reason}`);
+    }
+    return text;
+  }
+
+  function buildOrchestratorMessages(mesId) {
+    const ctx = getCtx();
+    const settings = getSettings();
+    const targetMsg = ctx?.chat?.[mesId];
+    if (!targetMsg) throw new Error(`Không tìm thấy tin nhắn #${mesId}.`);
+
+    const winSize = Math.max(0, Number(settings.context_window_messages) || 0);
+    const recent = [];
+    for (let i = mesId - 1; i >= 0 && recent.length < winSize; i--) {
+      const m = ctx.chat[i];
+      if (!m || m.is_system) continue;
+      const speaker = m.is_user ? ctx.name1 || "User" : m.name || "Character";
+      recent.unshift(`[${speaker}]: ${String(m.mes || "").trim()}`);
+    }
+
+    const characterIndex = (settings.characters || []).map((ch) => {
+      const defText =
+        String(ch.character_definition || "").trim() ||
+        extractCardDefinition(getStCardByAvatar(ch.st_avatar));
+      return {
+        id: ch.id,
+        name: ch.name,
+        aliases: Array.isArray(ch.aliases) ? ch.aliases : [],
+        character_definition: defText,
+        refs: (ch.refs || []).map((r) => ({
+          ref_id: r.ref_id,
+          wearing_note: r.wearing_note || "",
+        })),
+      };
+    });
+
+    const systemPrompt = [
+      "You are a visual scene director for anime illustration generation.",
+      "Analyze ONLY the target message (using recent messages solely for context and outfit changes).",
+      "Rules:",
+      "1. Split into multiple scenes only when there are distinct moments, locations, or focal compositions.",
+      "2. Never invent hardcoded default outfits. Derive current_outfit_description dynamically from character_definition and recent context.",
+      '3. Only set character_id to an exact "id" from character_index, or null for unlisted/side characters.',
+      '4. Only set matched_ref_id to an exact "ref_id" belonging to that character, or null if none fit.',
+      "5. Set outfit_matches_ref=true ONLY if current_outfit_description matches that ref's wearing_note; otherwise false.",
+      '6. Use position_hint ("left"|"center"|"right"|"background") so 2-character scenes have clear left/right staging.',
+      "7. Output STRICT JSON ONLY matching the schema below (no prose outside JSON).",
+      "Schema:",
+      JSON.stringify({
+        scenes: [
+          {
+            scene_index: 1,
+            characters: [
+              {
+                character_id: "string | null",
+                display_name: "string",
+                position_hint: "left | center | right | background",
+                current_outfit_description: "string",
+                matched_ref_id: "string | null",
+                outfit_matches_ref: true,
+              },
+            ],
+            use_ref_recommended: true,
+            action_and_pose: "string",
+            environment_3_layers: {
+              foreground: "string",
+              midground: "string",
+              background: "string",
+            },
+            lighting_and_mood: "string",
+            camera_framing: "string",
+            rating: "safe | sensitive | nsfw",
+          },
+        ],
+      }),
+    ].join("\n");
+
+    const targetSpeaker = targetMsg.is_user
+      ? ctx.name1 || "User"
+      : targetMsg.name || "Character";
+    const userPayload = {
+      character_index: characterIndex,
+      recent_context: recent,
+      target_message: `[${targetSpeaker}]: ${String(targetMsg.mes || "").trim()}`,
+    };
+
+    return [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: JSON.stringify(userPayload, null, 2) },
+    ];
+  }
+
+  async function runOrchestrator(mesId, signal) {
+    const settings = getSettings();
+    const profileId = settings.orchestrator_profile_id;
+    const registry = settings.characters || [];
+    const baseMessages = buildOrchestratorMessages(mesId);
+
+    let lastError = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const messages =
+        attempt === 0
+          ? baseMessages
+          : [
+              ...baseMessages,
+              {
+                role: "user",
+                content: `Your previous response failed JSON/schema validation:\n${lastError}\nReturn ONLY corrected strict JSON matching the schema.`,
+              },
+            ];
+      const raw = await callProfileLLM(profileId, messages, signal);
+      try {
+        const parsed = extractJsonObject(raw);
+        const validation = validateOrchestratorOutput(parsed, registry);
+        if (validation.ok) return { parsed, raw, attempts: attempt + 1 };
+        lastError = validation.errors.join("; ");
+      } catch (err) {
+        lastError = err.message || String(err);
+      }
+    }
+    throw new Error(`Orchestrator lỗi JSON/schema sau 2 lần thử: ${lastError}`);
+  }
+
+  function buildWorkerMessages(routedScene) {
+    const settings = getSettings();
+    const guideText = String(settings[routedScene.guide_key] || "").trim();
+    if (!guideText) {
+      const name =
+        routedScene.guide_key === "snapref_guide_text"
+          ? "anima-snapref-en.txt"
+          : "anima-t2i-en.txt";
+      throw new Error(`Chưa nạp guide "${name}" trong Settings → Anima Image.`);
+    }
+
+    const systemPrompt = [
+      guideText,
+      "",
+      "---",
+      `ACTIVE_CHECKPOINT: ${settings.active_checkpoint}`,
+      "OUTPUT FORMAT (strict, no extra commentary):",
+      "POSITIVE: <final positive prompt>",
+      "NEGATIVE: <final negative prompt>",
+    ].join("\n");
+
+    return [
+      { role: "system", content: systemPrompt },
+      {
+        role: "user",
+        content: JSON.stringify(routedScene.worker_payload, null, 2),
+      },
+    ];
+  }
+
+  async function runWorkerForScene(routedScene, signal) {
+    const settings = getSettings();
+    const profileId = settings.worker_profile_id;
+    const messages = buildWorkerMessages(routedScene);
+    const raw = await callProfileLLM(profileId, messages, signal);
+    const parsed = parseWorkerOutput(
+      raw,
+      settings.active_checkpoint,
+      routedScene.workflow_type,
+    );
+    if (!parsed.ok) {
+      throw new Error(
+        `Worker lỗi định dạng đầu ra (Scene ${routedScene.scene_index}): ${parsed.error}`,
+      );
+    }
+    return { ...parsed, raw };
+  }
+
+  async function runFullPipeline(mesId, { signal, onProgress } = {}) {
+    const settings = getSettings();
+    onProgress?.(
+      "Tầng 1: Đang gọi Orchestrator phân tích cảnh & trang phục...",
+    );
+    const orch = await runOrchestrator(mesId, signal);
+
+    const results = [];
+    const total = orch.parsed.scenes.length;
+    for (let i = 0; i < total; i++) {
+      const rawScene = { ...orch.parsed.scenes[i], scene_index: i + 1 };
+      const routed = routeScene(rawScene, settings.characters || []);
+      onProgress?.(
+        `Tầng 3: Đang viết prompt Scene ${i + 1}/${total} (${routed.workflow_type})...`,
+      );
+      const worker = await runWorkerForScene(routed, signal);
+      results.push({ rawScene, routed, worker });
+    }
+    return { orchestrator: orch, scenes: results };
+  }
+
+  // Keep debug handle for console diagnostics
+  globalThis.__animaDebug = {
+    extractJsonObject,
+    validateOrchestratorOutput,
+    routeScene,
+    parseWorkerOutput,
+    getConnectionProfiles,
+    buildOrchestratorMessages,
+    runOrchestrator,
+    runWorkerForScene,
+    runFullPipeline,
+  };
+
+  /* ==========================================================================
+     Message Inline Gallery & Lightbox
+     ========================================================================== */
+  function makeWfPill(workflowType, extraClass = "") {
+    const isSnapRef = workflowType === "anima_snapref_v3";
+    return el("span", {
+      className: `anima-wf-pill${isSnapRef ? " is-snapref" : ""}${extraClass ? ` ${extraClass}` : ""}`,
+      text: isSnapRef ? "SnapRef" : "T2I",
+    });
+  }
+
   function renderMessageGallery(mesEl, mesId) {
     const ctx = getCtx();
     const msg = ctx?.chat?.[mesId];
@@ -854,6 +963,8 @@
 
     const settings = getSettings();
     const isHidden = Boolean(settings.global_hide_images || store.collapsed);
+    const validItems = store.items.filter((x) => isSafeImageUrl(x.image_url));
+    const navList = validItems.map((item) => ({ item, mesId }));
 
     const container = el("div", {
       className: `anima-msg-gallery${isHidden ? " is-collapsed" : ""}`,
@@ -861,7 +972,7 @@
     });
 
     const labelText = settings.global_hide_images
-      ? `${store.items.length} ảnh (đang ẩn toàn cục)`
+      ? `${store.items.length} ảnh (ẩn toàn cục)`
       : `${store.items.length} ảnh`;
 
     const toggleBtn = el("button", {
@@ -891,15 +1002,17 @@
 
     if (!isHidden) {
       const grid = el("div", { className: "anima-img-grid" });
-      for (const item of store.items) {
-        if (!isSafeImageUrl(item.image_url)) continue;
-        const link = el(
-          "a",
+      validItems.forEach((item, navIdx) => {
+        const openItem = () => openLightbox(item, mesId, navList, navIdx);
+
+        const mediaBtn = el(
+          "button",
           {
-            href: item.image_url,
-            target: "_blank",
-            rel: "noopener noreferrer",
-            title: item.positive_prompt || "",
+            type: "button",
+            className: "anima-img-media-btn",
+            title: "Nhấn để xem chi tiết & metadata",
+            "aria-label": `Xem ảnh ${item.workflow_type || "anima"} seed ${item.seed}`,
+            onClick: openItem,
           },
           [
             el("img", {
@@ -907,6 +1020,7 @@
               alt: item.workflow_type || "anima image",
               loading: "lazy",
             }),
+            makeWfPill(item.workflow_type, "anima-img-corner-pill"),
           ],
         );
 
@@ -914,7 +1028,8 @@
           type: "button",
           className: "anima-mini-btn",
           text: "Info",
-          onClick: () => openLightbox(item, mesId),
+          title: "Xem metadata & prompt",
+          onClick: openItem,
         });
 
         const delBtn = el("button", {
@@ -926,22 +1041,23 @@
             store.items = store.items.filter((x) => x.item_id !== item.item_id);
             await persistChat();
             renderMessageGallery(mesEl, mesId);
+            showToast("Đã xóa ảnh.", "ok");
           },
         });
 
         grid.appendChild(
           el("div", { className: "anima-img-card" }, [
-            link,
+            mediaBtn,
             el("div", { className: "anima-img-meta" }, [
               el("span", {
                 className: "anima-img-caption",
-                text: `${item.workflow_type === "anima_snapref_v3" ? "SnapRef" : "T2I"} · seed ${item.seed}`,
+                text: `seed ${item.seed}`,
               }),
-              delBtn,
+              el("div", { className: "anima-img-actions" }, [infoBtn, delBtn]),
             ]),
           ]),
         );
-      }
+      });
       container.appendChild(grid);
     }
 
@@ -970,6 +1086,7 @@
           title: "Anima Image",
           tabindex: "0",
           role: "button",
+          "aria-label": "Mở Anima Image",
         }),
       );
     }
@@ -980,7 +1097,6 @@
     document.querySelectorAll("#chat .mes").forEach(decorateMessageEl);
   }
 
-  let decorateTimer = null;
   function scheduleDecorate() {
     clearTimeout(decorateTimer);
     decorateTimer = setTimeout(decorateAllMessages, 80);
@@ -989,11 +1105,10 @@
   function jumpToMessage(mesId) {
     document.querySelector(".anima-lightbox-backdrop")?.remove();
     document.querySelector(".anima-gallery-backdrop")?.remove();
+    syncBodyScrollLock();
     const target = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
     if (!target) {
-      alert(
-        `[Anima Image] Không tìm thấy tin nhắn #${mesId} trong DOM hiện tại.`,
-      );
+      showToast(`Không tìm thấy tin nhắn #${mesId} trong DOM hiện tại.`, "err");
       return;
     }
     target.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1001,25 +1116,37 @@
     setTimeout(() => target.classList.remove("anima-jump-highlight"), 1800);
   }
 
-  function openLightbox(item, mesId) {
+  function openLightbox(item, mesId, navList = null, navIndex = 0) {
     document.querySelector(".anima-lightbox-backdrop")?.remove();
     if (!isSafeImageUrl(item?.image_url)) return;
 
+    const hasNav = Array.isArray(navList) && navList.length > 1;
     const backdrop = el("div", { className: "anima-lightbox-backdrop" });
     const close = () => {
       document.removeEventListener("keydown", onKeyDown);
       backdrop.remove();
+      syncBodyScrollLock();
+    };
+    const goTo = (nextIdx) => {
+      if (!hasNav || nextIdx < 0 || nextIdx >= navList.length) return;
+      const next = navList[nextIdx];
+      document.removeEventListener("keydown", onKeyDown);
+      openLightbox(next.item, next.mesId, navList, nextIdx);
     };
     const onKeyDown = (e) => {
       if (e.key === "Escape") close();
+      else if (hasNav && e.key === "ArrowLeft") goTo(navIndex - 1);
+      else if (hasNav && e.key === "ArrowRight") goTo(navIndex + 1);
     };
     document.addEventListener("keydown", onKeyDown);
 
     const sp = item.snapref_params;
+    const sizeText =
+      item.width && item.height ? `${item.width}×${item.height}` : "—";
     const metaLines = [
-      `Message: #${mesId ?? "?"} · Scene ${item.scene_index ?? 1}`,
+      `Message: #${mesId ?? "?"} · Scene ${item.scene_index ?? 1}${hasNav ? ` (${navIndex + 1}/${navList.length})` : ""}`,
       `Workflow: ${item.workflow_type || "anima_t2i"}`,
-      `Seed: ${item.seed} · Size/Steps/CFG: ${item.steps ?? "?"} steps · CFG ${item.cfg ?? "?"}`,
+      `Seed: ${item.seed} · Size: ${sizeText} · ${item.steps ?? "?"} steps · CFG ${item.cfg ?? "?"}`,
       `Sampler: ${item.sampler || "-"} / ${item.scheduler || "-"}`,
       sp
         ? `SnapRef: ${sp.mode} · 2ch=${sp.two_characters ? "yes" : "no"} · fidelity=${Number(sp.fidelity).toFixed(2)}`
@@ -1035,7 +1162,45 @@
       .filter(Boolean)
       .join("\n");
 
-    const footerButtons = [];
+    const mediaChildren = [
+      el("img", {
+        src: item.image_url,
+        alt: item.workflow_type || "anima image",
+      }),
+    ];
+    if (hasNav) {
+      mediaChildren.push(
+        el("button", {
+          type: "button",
+          className: "anima-lightbox-nav is-prev",
+          text: "‹",
+          "aria-label": "Ảnh trước",
+          disabled: navIndex <= 0,
+          onClick: () => goTo(navIndex - 1),
+        }),
+        el("button", {
+          type: "button",
+          className: "anima-lightbox-nav is-next",
+          text: "›",
+          "aria-label": "Ảnh sau",
+          disabled: navIndex >= navList.length - 1,
+          onClick: () => goTo(navIndex + 1),
+        }),
+      );
+    }
+
+    const footerButtons = [
+      el(
+        "a",
+        {
+          href: item.image_url,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          className: "menu_button",
+          text: "Mở ảnh gốc",
+        },
+      ),
+    ];
     if (Number.isInteger(mesId)) {
       footerButtons.push(
         el("button", {
@@ -1057,26 +1222,55 @@
 
     backdrop.appendChild(
       el("div", { className: "anima-lightbox" }, [
-        el("div", { className: "anima-lightbox-media" }, [
-          el("img", {
-            src: item.image_url,
-            alt: item.workflow_type || "anima image",
-          }),
-        ]),
+        el("button", {
+          type: "button",
+          className: "anima-icon-close anima-lightbox-close",
+          text: "×",
+          "aria-label": "Đóng",
+          onClick: close,
+        }),
+        el("div", { className: "anima-lightbox-media" }, mediaChildren),
         el("div", { className: "anima-lightbox-side" }, [
-          el("strong", { text: "Metadata" }),
+          el("div", { className: "anima-lightbox-block-head" }, [
+            el("strong", { text: "Metadata" }),
+            makeWfPill(item.workflow_type),
+          ]),
           el("pre", { className: "anima-dryrun-box", text: metaLines }),
-          el("strong", { text: "POSITIVE" }),
+          el("div", { className: "anima-lightbox-block-head" }, [
+            el("strong", { text: "POSITIVE" }),
+            el("button", {
+              type: "button",
+              className: "anima-mini-btn",
+              text: "Copy",
+              onClick: () =>
+                copyToClipboard(
+                  item.positive_prompt || "",
+                  "Đã copy POSITIVE prompt.",
+                ),
+            }),
+          ]),
           el("pre", {
             className: "anima-dryrun-box",
             text: item.positive_prompt || "",
           }),
-          el("strong", { text: "NEGATIVE" }),
+          el("div", { className: "anima-lightbox-block-head" }, [
+            el("strong", { text: "NEGATIVE" }),
+            el("button", {
+              type: "button",
+              className: "anima-mini-btn",
+              text: "Copy",
+              onClick: () =>
+                copyToClipboard(
+                  item.negative_prompt || "",
+                  "Đã copy NEGATIVE prompt.",
+                ),
+            }),
+          ]),
           el("pre", {
             className: "anima-dryrun-box",
             text: item.negative_prompt || "",
           }),
-          el("div", { className: "anima-modal-footer" }, footerButtons),
+          el("div", { className: "anima-lightbox-footer" }, footerButtons),
         ]),
       ]),
     );
@@ -1084,6 +1278,7 @@
       if (e.target === backdrop) close();
     });
     document.body.appendChild(backdrop);
+    syncBodyScrollLock();
   }
 
   function openGalleryDrawer() {
@@ -1104,21 +1299,40 @@
       ...chars.map((c) => el("option", { value: c.id, text: c.name || c.id })),
       el("option", { value: "other", text: "Other / Chưa gán" }),
     ]);
-    const wfFilter = el("select", { className: "text_pole" }, [
-      el("option", { value: "all", text: "Tất cả workflow" }),
-      el("option", { value: "anima_t2i", text: "Anima T2I" }),
-      el("option", { value: "anima_snapref_v3", text: "Anima SnapRef v3" }),
-    ]);
 
+    let wfValue = "all";
+    const wfChips = [
+      { value: "all", label: "Tất cả" },
+      { value: "anima_t2i", label: "T2I" },
+      { value: "anima_snapref_v3", label: "SnapRef v3" },
+    ];
+    const chipBar = el("div", { className: "anima-chip-group" });
     const countLabel = el("span", { className: "anima-muted", text: "" });
     const grid = el("div", { className: "anima-gallery-grid" });
+
+    const renderChips = () => {
+      chipBar.textContent = "";
+      for (const c of wfChips) {
+        chipBar.appendChild(
+          el("button", {
+            type: "button",
+            className: `anima-chip${wfValue === c.value ? " is-active" : ""}`,
+            text: c.label,
+            onClick: () => {
+              wfValue = c.value;
+              renderChips();
+              renderGrid();
+            },
+          }),
+        );
+      }
+    };
 
     const renderGrid = () => {
       grid.textContent = "";
       const cv = charFilter.value;
-      const wv = wfFilter.value;
       const filtered = allItems.filter(({ item }) => {
-        if (wv !== "all" && item.workflow_type !== wv) return false;
+        if (wfValue !== "all" && item.workflow_type !== wfValue) return false;
         if (cv === "all") return true;
         const list = Array.isArray(item.characters) ? item.characters : [];
         if (cv === "other") return list.length === 0;
@@ -1136,20 +1350,30 @@
         return;
       }
 
-      for (const { item, mesId } of filtered) {
-        const img = el("img", {
-          src: item.image_url,
-          alt: item.workflow_type || "anima image",
-          loading: "lazy",
-          onClick: () => openLightbox(item, mesId),
-        });
+      filtered.forEach(({ item, mesId }, idx) => {
+        const mediaBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "anima-img-media-btn",
+            onClick: () => openLightbox(item, mesId, filtered, idx),
+          },
+          [
+            el("img", {
+              src: item.image_url,
+              alt: item.workflow_type || "anima image",
+              loading: "lazy",
+            }),
+            makeWfPill(item.workflow_type, "anima-img-corner-pill"),
+          ],
+        );
         grid.appendChild(
           el("div", { className: "anima-gallery-card" }, [
-            img,
+            mediaBtn,
             el("div", { className: "anima-img-meta" }, [
               el("span", {
                 className: "anima-img-caption",
-                text: `#${mesId} · ${item.workflow_type === "anima_snapref_v3" ? "SnapRef" : "T2I"} · ${item.seed}`,
+                text: `#${mesId} · ${item.seed}`,
               }),
               el("button", {
                 type: "button",
@@ -1160,11 +1384,11 @@
             ]),
           ]),
         );
-      }
+      });
     };
 
     charFilter.addEventListener("change", renderGrid);
-    wfFilter.addEventListener("change", renderGrid);
+    renderChips();
     renderGrid();
 
     const backdrop = el("div", {
@@ -1173,33 +1397,39 @@
     const close = () => {
       document.removeEventListener("keydown", onKeyDown);
       backdrop.remove();
+      syncBodyScrollLock();
     };
     const onKeyDown = (e) => {
       if (
         e.key === "Escape" &&
         !document.querySelector(".anima-lightbox-backdrop")
-      )
+      ) {
         close();
+      }
     };
     document.addEventListener("keydown", onKeyDown);
 
     backdrop.appendChild(
       el("div", { className: "anima-modal anima-modal-wide" }, [
-        el("div", { className: "anima-modal-header anima-section-header" }, [
-          el("strong", { text: "Anima Gallery (chat hiện tại)" }),
+        el("div", { className: "anima-modal-header" }, [
+          el("div", { className: "anima-modal-title" }, [
+            el("strong", { text: "Anima Gallery" }),
+            el("span", {
+              className: "anima-accordion-badge",
+              text: `${allItems.length} ảnh`,
+            }),
+          ]),
           el("button", {
             type: "button",
-            className: "anima-mini-btn",
-            text: "Đóng",
+            className: "anima-icon-close",
+            text: "×",
+            "aria-label": "Đóng Gallery",
             onClick: close,
           }),
         ]),
         el("div", { className: "anima-modal-body" }, [
-          el("div", { className: "anima-row" }, [
-            makeField("Lọc nhân vật", charFilter),
-            makeField("Lọc workflow", wfFilter),
-          ]),
-          countLabel,
+          el("div", { className: "anima-toolbar" }, [chipBar, countLabel]),
+          makeField("Lọc nhân vật", charFilter),
           grid,
         ]),
       ]),
@@ -1208,8 +1438,12 @@
       if (e.target === backdrop) close();
     });
     document.body.appendChild(backdrop);
+    syncBodyScrollLock();
   }
 
+  /* ==========================================================================
+     Scene Preview Modal
+     ========================================================================== */
   function routedToSceneDraft(rawScene, routed, worker) {
     return {
       selected: true,
@@ -1308,12 +1542,13 @@
       const extra = (baseRaw.characters || []).find(
         (c) => !c.character_id || !usedIds.has(c.character_id),
       );
-      if (extra)
+      if (extra) {
         overriddenChars.push({
           ...extra,
           matched_ref_id: null,
           outfit_matches_ref: false,
         });
+      }
     }
 
     baseRaw.use_ref_recommended = true;
@@ -1329,16 +1564,11 @@
     return routed;
   }
 
-  // ---- Preview Modal ----
   function openPreviewModal(mesId, mesEl) {
     const ctx = getCtx();
     const msg = ctx?.chat?.[mesId];
     if (!msg) {
-      console.error("[anima-image] Không tìm thấy message trong ctx.chat", {
-        mesId,
-        chatLen: ctx?.chat?.length,
-      });
-      alert(`[Anima Image] Không tìm thấy dữ liệu tin nhắn #${mesId}.`);
+      showToast(`Không tìm thấy dữ liệu tin nhắn #${mesId}.`, "err");
       return;
     }
 
@@ -1347,32 +1577,98 @@
     const previewSnippet = String(msg.mes || "")
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 140);
+      .slice(0, 180);
     const allRefs = getAllRegisteredRefs();
     let scenes = [createSceneDraft(1, previewSnippet)];
     let activeIdx = 0;
     let busy = false;
     let cancelRequested = false;
-    let pipelineAbort = null;
+    let activeAbort = null;
+    let activeMode = ""; // "llm" | "gen"
 
     const tabBar = el("div", { className: "anima-tabs" });
     const formHost = el("div", { className: "anima-scene-form" });
+    const progressTrack = el(
+      "div",
+      { className: "anima-progress-track", hidden: true },
+      [el("div", { className: "anima-progress-bar" })],
+    );
     const statusLine = el("div", { className: "anima-status", text: "" });
     const dryRunBox = el("pre", {
       className: "anima-dryrun-box",
       hidden: true,
     });
 
+    const genBtn = el("button", {
+      type: "button",
+      className: "menu_button anima-primary",
+      text: "Generate (1)",
+    });
+    const stopBtn = el("button", {
+      type: "button",
+      className: "menu_button anima-stop-btn",
+      text: "Hủy job",
+      hidden: true,
+    });
+    const dryBtn = el("button", {
+      type: "button",
+      className: "menu_button",
+      text: "Dry-Run",
+    });
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "menu_button",
+      text: "Đóng",
+    });
+    const runPipelineBtn = el("button", {
+      type: "button",
+      className: "menu_button",
+      text: "Run AI",
+      title: "Chạy AI Pipeline 3 tầng (Orchestrator → Router → Worker)",
+    });
+
+    const updateGenBtnLabel = () => {
+      const count = scenes.filter((s) => s.selected).length;
+      genBtn.textContent =
+        count > 0 ? `Generate (${count})` : "Generate (0)";
+    };
+
+    const setBusy = (nextBusy, { mode = "", statusText = "" } = {}) => {
+      busy = nextBusy;
+      activeMode = nextBusy ? mode : "";
+      genBtn.disabled = nextBusy;
+      cancelBtn.disabled = nextBusy;
+      runPipelineBtn.disabled = nextBusy;
+      dryBtn.disabled = nextBusy;
+      stopBtn.hidden = !nextBusy;
+      stopBtn.disabled = !nextBusy;
+      progressTrack.hidden = !nextBusy;
+      const rerunEl = formHost.querySelector(".anima-rerun-btn");
+      if (rerunEl) rerunEl.disabled = nextBusy;
+      if (statusText) {
+        statusLine.className = "anima-status";
+        statusLine.textContent = statusText;
+      }
+    };
+
     const backdrop = el("div", { className: "anima-modal-backdrop" });
     const close = () => {
       if (busy) return;
       document.removeEventListener("keydown", onKeyDown);
       backdrop.remove();
+      syncBodyScrollLock();
     };
     const onKeyDown = (e) => {
-      if (e.key === "Escape") close();
+      if (
+        e.key === "Escape" &&
+        !document.querySelector(".anima-lightbox-backdrop") &&
+        !document.querySelector(".anima-gallery-backdrop")
+      ) {
+        close();
+      }
     };
     document.addEventListener("keydown", onKeyDown);
+    cancelBtn.addEventListener("click", close);
 
     const buildScenePayload = (scene) => {
       const isSnapRef = scene.workflow_type === "anima_snapref_v3";
@@ -1415,6 +1711,7 @@
     const renderTabs = () => {
       tabBar.textContent = "";
       scenes.forEach((sc, idx) => {
+        const isSnapRef = sc.workflow_type === "anima_snapref_v3";
         const chk = el("input", {
           type: "checkbox",
           checked: sc.selected,
@@ -1422,6 +1719,7 @@
           onClick: (e) => e.stopPropagation(),
           onChange: () => {
             sc.selected = chk.checked;
+            updateGenBtnLabel();
           },
         });
         const labelBtn = el("button", {
@@ -1456,7 +1754,7 @@
           el(
             "div",
             {
-              className: `anima-tab${idx === activeIdx ? " is-active" : ""}`,
+              className: `anima-tab${idx === activeIdx ? " is-active" : ""}${isSnapRef ? " is-snapref" : ""}`,
             },
             items,
           ),
@@ -1476,6 +1774,7 @@
           },
         }),
       );
+      updateGenBtnLabel();
     };
 
     const renderSceneForm = () => {
@@ -1506,6 +1805,7 @@
         sc.scheduler = p.scheduler;
         sc.cfg = p.cfg;
         sc.steps = p.steps;
+        renderTabs();
         renderSceneForm();
       });
 
@@ -1564,22 +1864,49 @@
       stepsInput.addEventListener("input", () => {
         sc.steps = Number(stepsInput.value);
       });
+
       const widthInput = el("input", {
         className: "text_pole",
         type: "number",
         value: String(sc.width),
-      });
-      widthInput.addEventListener("input", () => {
-        sc.width = Number(widthInput.value);
       });
       const heightInput = el("input", {
         className: "text_pole",
         type: "number",
         value: String(sc.height),
       });
+      const aspectBar = el("div", { className: "anima-chip-group" });
+      const syncAspectChips = () => {
+        aspectBar.textContent = "";
+        for (const p of ASPECT_PRESETS) {
+          const isMatch =
+            Number(sc.width) === p.width && Number(sc.height) === p.height;
+          aspectBar.appendChild(
+            el("button", {
+              type: "button",
+              className: `anima-chip${isMatch ? " is-active" : ""}`,
+              text: p.label,
+              onClick: () => {
+                sc.width = p.width;
+                sc.height = p.height;
+                widthInput.value = String(p.width);
+                heightInput.value = String(p.height);
+                syncAspectChips();
+              },
+            }),
+          );
+        }
+      };
+      widthInput.addEventListener("input", () => {
+        sc.width = Number(widthInput.value);
+        syncAspectChips();
+      });
       heightInput.addEventListener("input", () => {
         sc.height = Number(heightInput.value);
+        syncAspectChips();
       });
+      syncAspectChips();
+
       const seedInput = el("input", {
         className: "text_pole",
         type: "number",
@@ -1608,11 +1935,13 @@
           sc.mode = modeSelect.value;
         });
 
+        const fidId = `anima-fid-${++fieldSeq}`;
         const fidValue = el("span", {
           className: "anima-badge",
           text: Number(sc.fidelity).toFixed(2),
         });
         const fidSlider = el("input", {
+          id: fidId,
           type: "range",
           min: "0.50",
           max: "1.00",
@@ -1622,17 +1951,6 @@
         fidSlider.addEventListener("input", () => {
           sc.fidelity = Number(fidSlider.value);
           fidValue.textContent = sc.fidelity.toFixed(2);
-        });
-
-        const twoCharId = `anima-2ch-${++fieldSeq}`;
-        const twoCharChk = el("input", {
-          id: twoCharId,
-          type: "checkbox",
-          checked: sc.two_characters,
-        });
-        twoCharChk.addEventListener("change", () => {
-          sc.two_characters = twoCharChk.checked;
-          renderSceneForm();
         });
 
         const makeRefOptions = (selectedFn) => [
@@ -1671,37 +1989,34 @@
           sc.ref_2 = ref2Select.value;
         });
 
-        const snapBox = el("div", { className: "anima-snapref-box" }, [
-          el("div", { className: "anima-row" }, [
-            makeField("SnapRef Mode", modeSelect),
-            el("div", { className: "anima-field" }, [
-              el("label", {
-                for: fidSlider.id || `anima-fid-${++fieldSeq}`,
-                text: "Fidelity",
-              }),
-              el("div", { className: "anima-range-row" }, [
-                fidSlider,
-                fidValue,
+        const twoCharChk = el("input", {
+          type: "checkbox",
+          checked: sc.two_characters,
+          onChange: () => {
+            sc.two_characters = twoCharChk.checked;
+            ref2Select.disabled = !sc.two_characters;
+          },
+        });
+
+        formHost.appendChild(
+          el("div", { className: "anima-snapref-box" }, [
+            el("div", { className: "anima-row" }, [
+              makeField("SnapRef Mode", modeSelect),
+              el("div", { className: "anima-field" }, [
+                el("label", { for: fidId, text: "Fidelity" }),
+                el("div", { className: "anima-range-row" }, [
+                  fidSlider,
+                  fidValue,
+                ]),
               ]),
             ]),
+            makeCheckboxRow("Two characters (gửi 2 ảnh ref)", twoCharChk),
+            el("div", { className: "anima-row" }, [
+              makeField("Ref 1 (trái / chính)", ref1Select),
+              makeField("Ref 2 (phải)", ref2Select),
+            ]),
           ]),
-          el("div", { className: "anima-checkbox-row" }, [
-            twoCharChk,
-            el("label", {
-              for: twoCharId,
-              text: "Two characters (gửi 2 ảnh ref)",
-            }),
-          ]),
-          el("div", { className: "anima-row" }, [
-            makeField("Ref 1 (trái / chính)", ref1Select),
-            makeField("Ref 2 (phải)", ref2Select),
-          ]),
-        ]);
-        if (!fidSlider.id) {
-          const lbl = snapBox.querySelector(".anima-range-row").previousSibling;
-          fidSlider.id = lbl.getAttribute("for");
-        }
-        formHost.appendChild(snapBox);
+        );
       }
 
       formHost.appendChild(
@@ -1712,6 +2027,14 @@
           makeField("Steps", stepsInput),
         ]),
       );
+
+      formHost.appendChild(
+        el("div", { className: "anima-field" }, [
+          el("label", { text: "Tỉ lệ nhanh (Aspect Ratio)" }),
+          aspectBar,
+        ]),
+      );
+
       formHost.appendChild(
         el("div", { className: "anima-row" }, [
           makeField("Width", widthInput),
@@ -1721,17 +2044,26 @@
       );
 
       const tagLimit = isSnapRef ? 40 : 48;
+      const meterFill = el("div", { className: "anima-tag-meter-fill" });
       const tagBadge = el("span", { className: "anima-tag-count", text: "" });
-      const updateTagBadge = () => {
-        const count = countPromptTags(posArea.value);
-        tagBadge.className = `anima-tag-count${count > tagLimit ? " is-warn" : ""}`;
-        tagBadge.textContent =
-          count > tagLimit
-            ? `${count} tags (vượt ngưỡng guide ${tagLimit})`
-            : `${count} / ${tagLimit} tags`;
-      };
+      const tagMeterWrap = el("div", { className: "anima-tag-meter-wrap" }, [
+        el("div", { className: "anima-tag-meter" }, [meterFill]),
+        tagBadge,
+      ]);
+
       const posArea = el("textarea", { className: "text_pole", rows: "3" });
       posArea.value = sc.positive_prompt;
+      const updateTagBadge = () => {
+        const count = countPromptTags(posArea.value);
+        const over = count > tagLimit;
+        const pct = Math.min(100, Math.round((count / tagLimit) * 100));
+        meterFill.style.width = `${pct}%`;
+        meterFill.className = `anima-tag-meter-fill${over ? " is-warn" : ""}`;
+        tagBadge.className = `anima-tag-count${over ? " is-warn" : ""}`;
+        tagBadge.textContent = over
+          ? `${count} / ${tagLimit} tags (vượt ngưỡng)`
+          : `${count} / ${tagLimit} tags`;
+      };
       posArea.addEventListener("input", () => {
         sc.positive_prompt = posArea.value;
         updateTagBadge();
@@ -1743,32 +2075,28 @@
       negArea.addEventListener("input", () => {
         sc.negative_prompt = negArea.value;
       });
+
       const rerunBtn = el("button", {
         type: "button",
-        className: "anima-mini-btn",
+        className: "anima-mini-btn anima-rerun-btn",
         text: "Re-run Worker Prompt",
         disabled: busy,
         onClick: async () => {
           if (busy) return;
-          busy = true;
-          pipelineAbort = new AbortController();
-          genBtn.disabled = true;
-          cancelBtn.disabled = true;
-          runPipelineBtn.disabled = true;
-          stopBtn.hidden = false;
-          stopBtn.disabled = false;
-          statusLine.className = "anima-status";
-          statusLine.textContent = `Đang gọi lại Worker cho Scene ${activeIdx + 1}...`;
+          activeAbort = new AbortController();
+          setBusy(true, {
+            mode: "llm",
+            statusText: `Đang gọi lại Worker cho Scene ${activeIdx + 1}...`,
+          });
+          let succeeded = false;
           try {
             const routed = buildRerunRouted(sc, allRefs, previewSnippet);
-            const worker = await runWorkerForScene(
-              routed,
-              pipelineAbort.signal,
-            );
+            const worker = await runWorkerForScene(routed, activeAbort.signal);
             sc.positive_prompt = worker.positive;
             sc.negative_prompt = worker.negative;
             sc.character_ids = routed.character_ids || [];
             sc.stripped_score_tags = worker.stripped_score_tags || [];
+            succeeded = true;
             statusLine.className = "anima-status is-ok";
             const stripNote =
               worker.stripped_score_tags.length > 0
@@ -1782,13 +2110,9 @@
                 ? "Đã hủy Re-run Worker."
                 : `Lỗi Re-run Worker: ${err.message || err}`;
           } finally {
-            pipelineAbort = null;
-            busy = false;
-            genBtn.disabled = false;
-            cancelBtn.disabled = false;
-            runPipelineBtn.disabled = false;
-            stopBtn.hidden = true;
-            renderSceneForm();
+            activeAbort = null;
+            setBusy(false);
+            if (succeeded) renderSceneForm();
           }
         },
       });
@@ -1805,56 +2129,21 @@
       formHost.appendChild(
         el("div", { className: "anima-toolbar" }, [rerunBtn, stripInfo]),
       );
-
       formHost.appendChild(makeField("POSITIVE Prompt", posArea));
-      formHost.appendChild(tagBadge);
+      formHost.appendChild(tagMeterWrap);
       formHost.appendChild(makeField("NEGATIVE Prompt", negArea));
     };
 
-    const genBtn = el("button", {
-      type: "button",
-      className: "menu_button anima-primary",
-      text: "Generate Selected",
-    });
-    const stopBtn = el("button", {
-      type: "button",
-      className: "menu_button anima-stop-btn",
-      text: "Hủy job",
-      hidden: true,
-    });
-    const dryBtn = el("button", {
-      type: "button",
-      className: "menu_button",
-      text: "Dry-Run JSON",
-    });
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "menu_button",
-      text: "Cancel",
-      onClick: close,
-    });
-
-    const runPipelineBtn = el("button", {
-      type: "button",
-      className: "menu_button",
-      text: "Run AI Pipeline",
-    });
-
     runPipelineBtn.addEventListener("click", async () => {
       if (busy) return;
-      busy = true;
-      pipelineAbort = new AbortController();
-      genBtn.disabled = true;
-      cancelBtn.disabled = true;
-      runPipelineBtn.disabled = true;
-      stopBtn.hidden = false;
-      stopBtn.disabled = false;
-      statusLine.className = "anima-status";
-      statusLine.textContent = "Đang khởi chạy Pipeline 3 tầng...";
-
+      activeAbort = new AbortController();
+      setBusy(true, {
+        mode: "llm",
+        statusText: "Đang khởi chạy Pipeline 3 tầng...",
+      });
       try {
         const out = await runFullPipeline(mesId, {
-          signal: pipelineAbort.signal,
+          signal: activeAbort.signal,
           onProgress: (msgText) => {
             statusLine.textContent = msgText;
           },
@@ -1874,27 +2163,22 @@
             ? "Đã hủy AI Pipeline."
             : `Lỗi AI Pipeline: ${err.message || err}`;
       } finally {
-        pipelineAbort = null;
-        busy = false;
-        genBtn.disabled = false;
-        cancelBtn.disabled = false;
-        runPipelineBtn.disabled = false;
-        stopBtn.hidden = true;
+        activeAbort = null;
+        setBusy(false);
       }
     });
 
     stopBtn.addEventListener("click", () => {
-      if (pipelineAbort) {
-        pipelineAbort.abort();
-        stopBtn.disabled = true;
+      stopBtn.disabled = true;
+      cancelRequested = true;
+      if (activeAbort) activeAbort.abort();
+      if (activeMode === "llm") {
         statusLine.className = "anima-status is-err";
         statusLine.textContent = "Đang hủy lời gọi LLM...";
         return;
       }
-      cancelRequested = true;
-      stopBtn.disabled = true;
       statusLine.className = "anima-status is-err";
-      statusLine.textContent = "Đang gửi yêu cầu hủy job...";
+      statusLine.textContent = "Đang hủy job trên ComfyUI...";
       fetch(`${PLUGIN_BASE}/cancel/active`, {
         method: "POST",
         headers: getAuthHeaders(false),
@@ -1906,18 +2190,14 @@
       const text = JSON.stringify(payloads, null, 2);
       dryRunBox.textContent = text;
       dryRunBox.hidden = false;
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(text);
-          statusLine.className = "anima-status is-ok";
-          statusLine.textContent = `Đã copy JSON của ${payloads.length} cảnh (không gọi ComfyUI).`;
-          return;
-        }
-      } catch {
-        // Fallback HTTP LAN
-      }
-      statusLine.className = "anima-status";
-      statusLine.textContent = `Đã hiển thị JSON của ${payloads.length} cảnh bên dưới.`;
+      const copied = await copyToClipboard(
+        text,
+        `Đã copy JSON của ${payloads.length} cảnh.`,
+      );
+      statusLine.className = copied ? "anima-status is-ok" : "anima-status";
+      statusLine.textContent = copied
+        ? `Đã copy JSON của ${payloads.length} cảnh (không gọi ComfyUI).`
+        : `Đã hiển thị JSON của ${payloads.length} cảnh bên dưới.`;
     });
 
     genBtn.addEventListener("click", async () => {
@@ -1931,13 +2211,12 @@
         return;
       }
 
-      busy = true;
       cancelRequested = false;
-      genBtn.disabled = true;
-      runPipelineBtn.disabled = true;
-      cancelBtn.disabled = true;
-      stopBtn.hidden = false;
-      stopBtn.disabled = false;
+      activeAbort = new AbortController();
+      setBusy(true, {
+        mode: "gen",
+        statusText: `Đang chuẩn bị ${chosen.length} cảnh...`,
+      });
 
       let done = 0;
       try {
@@ -1949,18 +2228,11 @@
           statusLine.className = "anima-status";
           statusLine.textContent = `Đang tạo Scene ${sceneNumber} (${i + 1}/${chosen.length})...`;
 
-          const res = await fetch(`${PLUGIN_BASE}/generate`, {
+          const data = await apiFetch("/generate", {
             method: "POST",
-            headers: getAuthHeaders(true),
-            body: JSON.stringify(payload),
+            json: payload,
+            signal: activeAbort.signal,
           });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data.ok) {
-            const errCode = data.error_type ? `[${data.error_type}] ` : "";
-            throw new Error(
-              `Scene ${sceneNumber}: ${errCode}${data.error || `HTTP ${res.status}`}`,
-            );
-          }
 
           store.items.push({
             item_id:
@@ -1978,6 +2250,8 @@
             ),
             refs_used: data.refs_used || [],
             snapref_params: data.snapref_params || null,
+            width: data.width ?? payload.width,
+            height: data.height ?? payload.height,
             sampler: data.sampler,
             scheduler: data.scheduler,
             cfg: data.cfg,
@@ -1996,19 +2270,20 @@
           statusLine.className = "anima-status is-err";
           statusLine.textContent = `Đã hủy. Đã lưu ${done}/${chosen.length} cảnh hoàn tất.`;
         } else {
-          busy = false;
+          setBusy(false);
+          showToast(`Đã tạo xong ${done} ảnh!`, "ok");
           close();
           return;
         }
       } catch (err) {
         statusLine.className = "anima-status is-err";
-        statusLine.textContent = `Lỗi: ${err.message || err} (đã lưu ${done}/${chosen.length} cảnh).`;
+        statusLine.textContent =
+          err.name === "AbortError" || cancelRequested
+            ? `Đã hủy. Đã lưu ${done}/${chosen.length} cảnh hoàn tất.`
+            : `Lỗi: ${err.message || err} (đã lưu ${done}/${chosen.length} cảnh).`;
       } finally {
-        busy = false;
-        genBtn.disabled = false;
-        cancelBtn.disabled = false;
-        runPipelineBtn.disabled = false;
-        stopBtn.hidden = true;
+        activeAbort = null;
+        setBusy(false);
       }
     });
 
@@ -2017,9 +2292,20 @@
 
     backdrop.appendChild(
       el("div", { className: "anima-modal anima-modal-wide" }, [
-        el("div", { className: "anima-modal-header anima-section-header" }, [
-          el("strong", { text: `Anima Image — Message #${mesId}` }),
-          runPipelineBtn,
+        el("div", { className: "anima-modal-header" }, [
+          el("div", { className: "anima-modal-title" }, [
+            el("strong", { text: `Anima · Message #${mesId}` }),
+          ]),
+          el("div", { className: "anima-modal-header-actions" }, [
+            runPipelineBtn,
+            el("button", {
+              type: "button",
+              className: "anima-icon-close",
+              text: "×",
+              "aria-label": "Đóng",
+              onClick: close,
+            }),
+          ]),
         ]),
         el("div", { className: "anima-modal-body" }, [
           el("div", {
@@ -2028,6 +2314,7 @@
           }),
           tabBar,
           formHost,
+          progressTrack,
           statusLine,
           dryRunBox,
         ]),
@@ -2043,9 +2330,12 @@
       if (e.target === backdrop) close();
     });
     document.body.appendChild(backdrop);
+    syncBodyScrollLock();
   }
 
-  // ---- Character Registry UI (với binding ST Card) ----
+  /* ==========================================================================
+     Character Registry
+     ========================================================================== */
   async function deleteRefFileOnServer(filename) {
     if (!isSafeRefUrl(filename)) return;
     await fetch(`${PLUGIN_BASE}/refs/${encodeURIComponent(filename)}`, {
@@ -2054,15 +2344,16 @@
     }).catch(() => {});
   }
 
-  function renderCharacterRegistry(host) {
+  function renderCharacterRegistry(host, onUpdate = null) {
     host.textContent = "";
     const settings = getSettings();
     const list = settings.characters;
     const statusEl = el("div", { className: "anima-status", text: "" });
+    onUpdate?.(list);
 
     host.appendChild(
       el("div", { className: "anima-section-header" }, [
-        el("strong", { text: `Character Registry (${list.length})` }),
+        el("strong", { text: `Danh sách (${list.length})` }),
         el("button", {
           type: "button",
           className: "anima-mini-btn",
@@ -2082,7 +2373,7 @@
                 refs: [],
               },
             };
-            renderCharacterRegistry(host);
+            renderCharacterRegistry(host, onUpdate);
           },
         }),
       ]),
@@ -2105,7 +2396,7 @@
         const linkLabel = ch.st_avatar
           ? linkedCard
             ? `card: ${linkedCard.name}`
-            : "card: không còn tồn tại"
+            : "card: không tồn tại"
           : "chưa gắn card";
 
         listEl.appendChild(
@@ -2138,7 +2429,7 @@
                         : [],
                     },
                   };
-                  renderCharacterRegistry(host);
+                  renderCharacterRegistry(host, onUpdate);
                 },
               }),
               el("button", {
@@ -2158,7 +2449,8 @@
                   );
                   if (editingState?.originalId === ch.id) editingState = null;
                   saveSettings();
-                  renderCharacterRegistry(host);
+                  renderCharacterRegistry(host, onUpdate);
+                  showToast(`Đã xóa nhân vật "${ch.name}".`, "ok");
                 },
               }),
             ]),
@@ -2277,6 +2569,15 @@
       refsContainer.textContent = "";
       for (const ref of d.refs) {
         if (!isSafeRefUrl(ref.filename)) continue;
+        const thumb = el("img", {
+          src: `${PLUGIN_BASE}/refs/${encodeURIComponent(ref.filename)}`,
+          alt: ref.ref_id,
+          className: "anima-ref-thumb",
+        });
+        thumb.addEventListener("error", () => {
+          thumb.classList.add("is-broken");
+          thumb.title = "Không tìm thấy file ref trên server";
+        });
         const noteInput = el("input", {
           type: "text",
           className: "text_pole",
@@ -2296,11 +2597,7 @@
         });
         refsContainer.appendChild(
           el("div", { className: "anima-ref-card" }, [
-            el("img", {
-              src: `${PLUGIN_BASE}/refs/${encodeURIComponent(ref.filename)}`,
-              alt: ref.ref_id,
-              className: "anima-ref-thumb",
-            }),
+            thumb,
             el("div", { className: "anima-ref-fields" }, [
               el("div", { className: "anima-ref-head" }, [
                 el("span", { className: "anima-char-sub", text: ref.ref_id }),
@@ -2355,14 +2652,10 @@
           try {
             const dataUrl = await fileToDataUrl(file);
             const prefix = slugify(d.id || d.name || "ref") || "ref";
-            const res = await fetch(`${PLUGIN_BASE}/refs/upload`, {
+            const data = await apiFetch("/refs/upload", {
               method: "POST",
-              headers: getAuthHeaders(true),
-              body: JSON.stringify({ prefix, data_url: dataUrl }),
+              json: { prefix, data_url: dataUrl },
             });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || !data.ok)
-              throw new Error(data.error || `HTTP ${res.status}`);
             d.refs.push({
               ref_id: data.ref_id,
               filename: data.filename,
@@ -2438,7 +2731,8 @@
               }
               saveSettings();
               editingState = null;
-              renderCharacterRegistry(host);
+              renderCharacterRegistry(host, onUpdate);
+              showToast(`Đã lưu nhân vật "${record.name}".`, "ok");
             },
           }),
           el("button", {
@@ -2447,7 +2741,7 @@
             text: "Đóng",
             onClick: () => {
               editingState = null;
-              renderCharacterRegistry(host);
+              renderCharacterRegistry(host, onUpdate);
             },
           }),
         ]),
@@ -2455,7 +2749,9 @@
     );
   }
 
-  // ---- Extension Settings Panel ----
+  /* ==========================================================================
+     Extension Settings Panel (Accordion Layout)
+     ========================================================================== */
   async function mountSettingsPanel() {
     const host =
       document.querySelector("#extensions_settings2") ||
@@ -2463,13 +2759,25 @@
     if (!host || host.querySelector("#anima-image-settings")) return;
 
     const settings = getSettings();
+
+    // --- Section 1: Connection & Cloudflare ---
+    const connDot = el("span", { className: "anima-status-dot" });
+    const connBadge = el("span", {
+      className: "anima-accordion-badge",
+      text: "Chưa kiểm tra",
+    });
+    const setConnState = (state, label) => {
+      connDot.className = `anima-status-dot${state ? ` is-${state}` : ""}`;
+      connBadge.className = `anima-accordion-badge${state ? ` is-${state}` : ""}`;
+      connBadge.textContent = label;
+    };
+
     const urlInput = el("input", {
       type: "text",
       className: "text_pole",
       placeholder: "http://127.0.0.1:8188",
       value: "http://127.0.0.1:8188",
     });
-
     const cfIdInput = el("input", {
       type: "text",
       className: "text_pole",
@@ -2490,30 +2798,99 @@
         : "CF Token: Chưa cấu hình";
     };
 
+    const statusEl = el("div", {
+      className: "anima-status",
+      text: "Chưa kiểm tra kết nối.",
+    });
+
     const clearCfBtn = el("button", {
       type: "button",
       className: "anima-mini-btn anima-danger",
       text: "Xóa CF Token",
       onClick: async () => {
         if (!confirm("Xóa Cloudflare Access Service Token đã lưu?")) return;
-        const res = await fetch(`${PLUGIN_BASE}/config/credentials`, {
-          method: "POST",
-          headers: getAuthHeaders(true),
-          body: JSON.stringify({ clear_cf_token: true }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && data.ok) {
+        try {
+          const data = await apiFetch("/config/credentials", {
+            method: "POST",
+            json: { clear_cf_token: true },
+          });
           cfIdInput.value = "";
           cfSecretInput.value = "";
           updateCfBadge(data);
           statusEl.className = "anima-status is-ok";
           statusEl.textContent = "Đã xóa CF Token.";
+        } catch (err) {
+          statusEl.className = "anima-status is-err";
+          statusEl.textContent = `Xóa thất bại: ${err.message}`;
         }
       },
     });
-    const statusEl = el("div", {
-      className: "anima-status",
-      text: "Chưa kiểm tra kết nối.",
+
+    const saveBtn = el("button", {
+      type: "button",
+      className: "menu_button anima-primary",
+      text: "Lưu kết nối",
+      onClick: async () => {
+        statusEl.className = "anima-status";
+        statusEl.textContent = "Đang lưu...";
+        try {
+          const payload = { target_url: urlInput.value.trim() };
+          if (cfIdInput.value.trim()) {
+            payload.cf_access_client_id = cfIdInput.value.trim();
+          }
+          if (cfSecretInput.value.trim()) {
+            payload.cf_access_client_secret = cfSecretInput.value.trim();
+          }
+          const data = await apiFetch("/config/credentials", {
+            method: "POST",
+            json: payload,
+          });
+          urlInput.value = data.target_url;
+          cfSecretInput.value = "";
+          updateCfBadge(data);
+          statusEl.className = "anima-status is-ok";
+          statusEl.textContent = `Đã lưu: ${data.target_url}`;
+          showToast("Đã lưu cấu hình kết nối.", "ok");
+        } catch (err) {
+          statusEl.className = "anima-status is-err";
+          statusEl.textContent = `Lưu thất bại: ${err.message}`;
+        }
+      },
+    });
+
+    const testBtn = el("button", {
+      type: "button",
+      className: "menu_button",
+      text: "Test Connection",
+      onClick: async () => {
+        statusEl.className = "anima-status";
+        statusEl.textContent = "Đang gọi /health ...";
+        try {
+          const data = await apiFetch("/health");
+          const devName = data.system_stats?.devices?.[0]?.name || "OK";
+          statusEl.className = "anima-status is-ok";
+          statusEl.textContent = `Kết nối OK (${data.status}) · ${devName}`;
+          setConnState("ok", "Online");
+        } catch (err) {
+          statusEl.className = "anima-status is-err";
+          statusEl.textContent = `Lỗi kết nối: ${err.message}`;
+          setConnState("err", "Offline");
+        }
+      },
+    });
+
+    const openGalBtn = el("button", {
+      type: "button",
+      className: "menu_button",
+      text: "Mở Gallery",
+      onClick: () => openGalleryDrawer(),
+    });
+
+    // --- Section 2: Model & Display ---
+    const ckptShort = (name) => name.replace(/\.safetensors$/i, "").slice(0, 18);
+    const modelBadge = el("span", {
+      className: "anima-accordion-badge",
+      text: ckptShort(settings.active_checkpoint),
     });
 
     const ckptSelect = el(
@@ -2522,6 +2899,7 @@
         className: "text_pole",
         onChange: () => {
           settings.active_checkpoint = ckptSelect.value;
+          modelBadge.textContent = ckptShort(settings.active_checkpoint);
           saveSettings();
         },
       },
@@ -2554,75 +2932,171 @@
       },
     });
 
-    const openGalBtn = el("button", {
-      type: "button",
-      className: "menu_button",
-      text: "Mở Gallery",
-      onClick: () => openGalleryDrawer(),
+    // --- Section 3: Workflows ---
+    const wfBadge = el("span", {
+      className: "anima-accordion-badge",
+      text: "Đang tải...",
     });
-    const saveBtn = el("button", {
-      type: "button",
-      className: "menu_button",
-      text: "Lưu kết nối (URL + CF Token)",
-      onClick: async () => {
-        statusEl.className = "anima-status";
-        statusEl.textContent = "Đang lưu...";
-        try {
-          const payload = { target_url: urlInput.value.trim() };
-          if (cfIdInput.value.trim()) {
-            payload.cf_access_client_id = cfIdInput.value.trim();
-          }
-          if (cfSecretInput.value.trim()) {
-            payload.cf_access_client_secret = cfSecretInput.value.trim();
-          }
-          const res = await fetch(`${PLUGIN_BASE}/config/credentials`, {
-            method: "POST",
-            headers: getAuthHeaders(true),
-            body: JSON.stringify(payload),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data.ok)
-            throw new Error(data.error || `HTTP ${res.status}`);
-          urlInput.value = data.target_url;
-          cfSecretInput.value = "";
-          updateCfBadge(data);
-          statusEl.className = "anima-status is-ok";
-          statusEl.textContent = `Đã lưu: ${data.target_url}`;
-        } catch (err) {
-          statusEl.className = "anima-status is-err";
-          statusEl.textContent = `Lưu thất bại: ${err.message}`;
-        }
-      },
-    });
+    const wfSection = el("div", { className: "anima-char-section" });
 
-    const testBtn = el("button", {
-      type: "button",
-      className: "menu_button",
-      text: "Test Connection",
-      onClick: async () => {
-        statusEl.className = "anima-status";
-        statusEl.textContent = "Đang gọi /health ...";
-        try {
-          const res = await fetch(`${PLUGIN_BASE}/health`, {
-            method: "GET",
-            headers: getAuthHeaders(false),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data.ok) {
-            const code = data.error_type ? `[${data.error_type}] ` : "";
-            throw new Error(`${code}${data.error || `HTTP ${res.status}`}`);
-          }
-          const devName = data.system_stats?.devices?.[0]?.name || "OK";
-          statusEl.className = "anima-status is-ok";
-          statusEl.textContent = `Kết nối OK (${data.status}) · ${devName}`;
-        } catch (err) {
-          statusEl.className = "anima-status is-err";
-          statusEl.textContent = `Lỗi kết nối: ${err.message}`;
-        }
-      },
-    });
+    const buildWorkflowCard = (wfType, title, serverInfo) => {
+      const infoText = el("span", {
+        className: "anima-muted",
+        text: serverInfo?.exists
+          ? `Đã nạp · ${serverInfo.node_count} nodes`
+          : "Chưa nạp JSON (Mock)",
+      });
+      const statusWf = el("div", { className: "anima-status", text: "" });
+      const mapArea = el("textarea", {
+        className: "text_pole anima-mono",
+        rows: "5",
+        placeholder: "Node map JSON sẽ tự điền sau khi nạp file Export (API)",
+      });
+      mapArea.value = serverInfo?.node_map
+        ? JSON.stringify(serverInfo.node_map, null, 2)
+        : "";
 
-    // Vị trí: trong mountSettingsPanel(), thêm NGAY TRƯỚC dòng const charHost = el('div', ...);
+      const nodesBox = el("pre", {
+        className: "anima-dryrun-box",
+        hidden: true,
+      });
+      if (
+        serverInfo?.nodes_summary &&
+        Object.keys(serverInfo.nodes_summary).length > 0
+      ) {
+        nodesBox.textContent = JSON.stringify(
+          serverInfo.nodes_summary,
+          null,
+          2,
+        );
+      }
+
+      const fileInput = el("input", {
+        type: "file",
+        accept: ".json,application/json",
+        onChange: async () => {
+          const f = fileInput.files?.[0];
+          fileInput.value = "";
+          if (!f) return;
+          try {
+            const parsed = JSON.parse(await f.text());
+            const data = await apiFetch("/workflows/upload", {
+              method: "POST",
+              json: { workflow_type: wfType, workflow_json: parsed },
+            });
+            const removedNote =
+              data.removed_count > 0 ? ` (bỏ ${data.removed_count} node)` : "";
+            infoText.textContent = `Đã nạp · ${data.node_count} nodes${removedNote}`;
+            mapArea.value = JSON.stringify(data.node_map, null, 2);
+            nodesBox.textContent = JSON.stringify(
+              data.nodes_summary || {},
+              null,
+              2,
+            );
+            statusWf.className = "anima-status is-ok";
+            statusWf.textContent = `Đã nạp ${f.name} và tự gợi ý node_map.`;
+            loadWorkflowsPanel();
+          } catch (err) {
+            statusWf.className = "anima-status is-err";
+            statusWf.textContent = `Lỗi: ${err.message}`;
+          }
+        },
+      });
+
+      const saveMapBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: "Lưu Node Map",
+        onClick: async () => {
+          try {
+            const nodeMap = JSON.parse(mapArea.value);
+            await apiFetch("/workflows/map", {
+              method: "POST",
+              json: { workflow_type: wfType, node_map: nodeMap },
+            });
+            statusWf.className = "anima-status is-ok";
+            statusWf.textContent = "Đã lưu node_map.";
+            showToast(`Đã lưu node_map (${title}).`, "ok");
+          } catch (err) {
+            statusWf.className = "anima-status is-err";
+            statusWf.textContent = `Lỗi node_map: ${err.message}`;
+          }
+        },
+      });
+
+      const toggleNodesBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: "Xem Nodes",
+        onClick: () => {
+          nodesBox.hidden = !nodesBox.hidden;
+        },
+      });
+
+      return el("div", { className: "anima-char-editor" }, [
+        el("div", { className: "anima-section-header" }, [
+          el("strong", { text: title }),
+          infoText,
+        ]),
+        makeField("Nạp file ComfyUI Export (API) JSON", fileInput),
+        makeField("Node Map JSON", mapArea),
+        el("div", { className: "anima-bar-actions" }, [
+          saveMapBtn,
+          toggleNodesBtn,
+        ]),
+        statusWf,
+        nodesBox,
+      ]);
+    };
+
+    const loadWorkflowsPanel = async () => {
+      wfSection.textContent = "";
+      try {
+        const data = await apiFetch("/workflows");
+        const loadedCount = [
+          data.workflows?.anima_t2i?.exists,
+          data.workflows?.anima_snapref_v3?.exists,
+        ].filter(Boolean).length;
+        wfBadge.textContent = `${loadedCount}/2 loaded`;
+        wfBadge.className = `anima-accordion-badge${loadedCount > 0 ? " is-ok" : ""}`;
+
+        wfSection.appendChild(
+          buildWorkflowCard(
+            "anima_t2i",
+            "Anima T2I",
+            data.workflows?.anima_t2i,
+          ),
+        );
+        wfSection.appendChild(
+          buildWorkflowCard(
+            "anima_snapref_v3",
+            "Anima SnapRef v3",
+            data.workflows?.anima_snapref_v3,
+          ),
+        );
+      } catch {
+        wfBadge.textContent = "Lỗi tải";
+        wfBadge.className = "anima-accordion-badge is-err";
+        wfSection.appendChild(
+          el("span", {
+            className: "anima-muted",
+            text: "Không tải được danh sách workflow từ plugin.",
+          }),
+        );
+      }
+    };
+
+    // --- Section 4: LLM Pipeline & Guides ---
+    const llmBadge = el("span", { className: "anima-accordion-badge" });
+    const updateLlmBadge = () => {
+      const configured = [
+        settings.orchestrator_profile_id,
+        settings.worker_profile_id,
+      ].filter(Boolean).length;
+      llmBadge.textContent = `${configured}/2 profiles`;
+      llmBadge.className = `anima-accordion-badge${configured === 2 ? " is-ok" : ""}`;
+    };
+    updateLlmBadge();
 
     const buildProfileOptions = (selectedId) => [
       el("option", {
@@ -2645,6 +3119,7 @@
         className: "text_pole",
         onChange: () => {
           settings.orchestrator_profile_id = orchSelect.value;
+          updateLlmBadge();
           saveSettings();
         },
       },
@@ -2657,6 +3132,7 @@
         className: "text_pole",
         onChange: () => {
           settings.worker_profile_id = workerSelect.value;
+          updateLlmBadge();
           saveSettings();
         },
       },
@@ -2666,7 +3142,7 @@
     const refreshProfilesBtn = el("button", {
       type: "button",
       className: "anima-mini-btn",
-      text: "Làm mới danh sách Profile",
+      text: "Làm mới Profile",
       onClick: () => {
         orchSelect.textContent = "";
         workerSelect.textContent = "";
@@ -2676,6 +3152,7 @@
         buildProfileOptions(settings.worker_profile_id).forEach((o) =>
           workerSelect.appendChild(o),
         );
+        showToast("Đã làm mới danh sách Connection Profile.", "ok");
       },
     });
 
@@ -2736,166 +3213,55 @@
       ]);
     };
 
-    const wfSection = el("div", { className: "anima-char-section" });
+    // --- Section 5: Character Registry ---
+    const charBadge = el("span", {
+      className: "anima-accordion-badge",
+      text: `${settings.characters.length}`,
+    });
+    const charHost = el("div", { className: "anima-char-section" });
+    renderCharacterRegistry(charHost, (list) => {
+      charBadge.textContent = `${list.length}`;
+    });
 
-    const buildWorkflowCard = (wfType, title, serverInfo) => {
-      const infoText = el("span", {
-        className: "anima-muted",
-        text: serverInfo?.exists
-          ? `Đã nạp · ${serverInfo.node_count} nodes`
-          : "Chưa nạp JSON (đang chạy chế độ Mock)",
-      });
-      const statusWf = el("div", { className: "anima-status", text: "" });
-      const mapArea = el("textarea", {
-        className: "text_pole anima-mono",
-        rows: "5",
-        placeholder: "Node map JSON sẽ tự điền sau khi nạp file Export (API)",
-      });
-      mapArea.value = serverInfo?.node_map
-        ? JSON.stringify(serverInfo.node_map, null, 2)
-        : "";
-
-      const nodesBox = el("pre", {
-        className: "anima-dryrun-box",
-        hidden: true,
-      });
-      if (
-        serverInfo?.nodes_summary &&
-        Object.keys(serverInfo.nodes_summary).length > 0
-      ) {
-        nodesBox.textContent = JSON.stringify(
-          serverInfo.nodes_summary,
-          null,
-          2,
-        );
-      }
-
-      const fileInput = el("input", {
-        type: "file",
-        accept: ".json,application/json",
-        onChange: async () => {
-          const f = fileInput.files?.[0];
-          fileInput.value = "";
-          if (!f) return;
-          try {
-            const parsed = JSON.parse(await f.text());
-            const res = await fetch(`${PLUGIN_BASE}/workflows/upload`, {
-              method: "POST",
-              headers: getAuthHeaders(true),
-              body: JSON.stringify({
-                workflow_type: wfType,
-                workflow_json: parsed,
-              }),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || !data.ok)
-              throw new Error(data.error || `HTTP ${res.status}`);
-            infoText.textContent = `Đã nạp · ${data.node_count} nodes`;
-            mapArea.value = JSON.stringify(data.node_map, null, 2);
-            nodesBox.textContent = JSON.stringify(
-              data.nodes_summary || {},
-              null,
-              2,
-            );
-            statusWf.className = "anima-status is-ok";
-            statusWf.textContent = `Đã nạp ${f.name} và tự gợi ý node_map.`;
-          } catch (err) {
-            statusWf.className = "anima-status is-err";
-            statusWf.textContent = `Lỗi: ${err.message}`;
-          }
-        },
-      });
-
-      const saveMapBtn = el("button", {
-        type: "button",
-        className: "anima-mini-btn",
-        text: "Lưu Node Map",
-        onClick: async () => {
-          try {
-            const nodeMap = JSON.parse(mapArea.value);
-            const res = await fetch(`${PLUGIN_BASE}/workflows/map`, {
-              method: "POST",
-              headers: getAuthHeaders(true),
-              body: JSON.stringify({
-                workflow_type: wfType,
-                node_map: nodeMap,
-              }),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || !data.ok)
-              throw new Error(data.error || `HTTP ${res.status}`);
-            statusWf.className = "anima-status is-ok";
-            statusWf.textContent = "Đã lưu node_map.";
-          } catch (err) {
-            statusWf.className = "anima-status is-err";
-            statusWf.textContent = `Lỗi node_map: ${err.message}`;
-          }
-        },
-      });
-
-      const toggleNodesBtn = el("button", {
-        type: "button",
-        className: "anima-mini-btn",
-        text: "Xem Nodes",
-        onClick: () => {
-          nodesBox.hidden = !nodesBox.hidden;
-        },
-      });
-
-      return el("div", { className: "anima-char-editor" }, [
-        el("div", { className: "anima-section-header" }, [
-          el("strong", { text: title }),
-          infoText,
+    const connAccordion = makeAccordion(
+      "Kết nối ComfyUI & Cloudflare",
+      connBadge,
+      [
+        makeField("ComfyUI Target URL (Mock hoặc Colab)", urlInput),
+        makeField("CF-Access-Client-Id", cfIdInput),
+        makeField("CF-Access-Client-Secret", cfSecretInput),
+        el("div", { className: "anima-section-header" }, [cfBadge, clearCfBtn]),
+        el("div", { className: "anima-settings-actions" }, [
+          saveBtn,
+          testBtn,
+          openGalBtn,
         ]),
-        makeField("Nạp file ComfyUI Export (API) JSON", fileInput),
-        makeField("Node Map JSON", mapArea),
-        el("div", { className: "anima-bar-actions" }, [
-          saveMapBtn,
-          toggleNodesBtn,
-        ]),
-        statusWf,
-        nodesBox,
-      ]);
-    };
+        statusEl,
+      ],
+      true,
+    );
+    connAccordion
+      .querySelector(".anima-accordion-title-wrap")
+      .prepend(connDot);
 
-    const loadWorkflowsPanel = async () => {
-      wfSection.textContent = "";
-      wfSection.appendChild(
-        el("strong", { text: "Workflow Templates (Export API)" }),
-      );
-      try {
-        const res = await fetch(`${PLUGIN_BASE}/workflows`, {
-          method: "GET",
-          headers: getAuthHeaders(false),
-        });
-        const data = res.ok ? await res.json() : { workflows: {} };
-        wfSection.appendChild(
-          buildWorkflowCard(
-            "anima_t2i",
-            "Anima T2I",
-            data.workflows?.anima_t2i,
-          ),
-        );
-        wfSection.appendChild(
-          buildWorkflowCard(
-            "anima_snapref_v3",
-            "Anima SnapRef v3",
-            data.workflows?.anima_snapref_v3,
-          ),
-        );
-      } catch {
-        wfSection.appendChild(
-          el("span", {
-            className: "anima-muted",
-            text: "Không tải được danh sách workflow từ plugin.",
-          }),
-        );
-      }
-    };
+    const modelAccordion = makeAccordion("Model & Hiển thị", modelBadge, [
+      makeField("Active Checkpoint", ckptSelect),
+      makeField("Default Negative Prompt", negInput),
+      makeCheckboxRow(
+        "Ẩn toàn bộ ảnh Anima trong khung chat",
+        globalHideCheckbox,
+      ),
+    ]);
 
-    const llmSection = el("div", { className: "anima-char-section" }, [
+    const wfAccordion = makeAccordion(
+      "Workflow Templates (Export API)",
+      wfBadge,
+      [wfSection],
+    );
+
+    const llmAccordion = makeAccordion("LLM Pipeline & Guides", llmBadge, [
       el("div", { className: "anima-section-header" }, [
-        el("strong", { text: "LLM Pipeline Profiles & Guides" }),
+        el("span", { className: "anima-muted", text: "Connection Manager" }),
         refreshProfilesBtn,
       ]),
       makeField("Orchestrator Profile (Tầng 1)", orchSelect),
@@ -2908,8 +3274,9 @@
       ),
     ]);
 
-    const charHost = el("div", { className: "anima-char-section" });
-    renderCharacterRegistry(charHost);
+    const charAccordion = makeAccordion("Character Registry", charBadge, [
+      charHost,
+    ]);
 
     host.appendChild(
       el(
@@ -2921,7 +3288,7 @@
               "div",
               { className: "inline-drawer-toggle inline-drawer-header" },
               [
-                el("b", { text: "Anima Image (v0.2b)" }),
+                el("b", { text: `Anima Image (v${EXT_VERSION})` }),
                 el("div", {
                   className:
                     "inline-drawer-icon fa-solid fa-circle-chevron-down down",
@@ -2932,31 +3299,11 @@
               "div",
               { className: "inline-drawer-content anima-settings-body" },
               [
-                makeField("ComfyUI Target URL (Mock hoặc Colab)", urlInput),
-                makeField("CF-Access-Client-Id", cfIdInput),
-                makeField("CF-Access-Client-Secret", cfSecretInput),
-                el("div", { className: "anima-section-header" }, [
-                  cfBadge,
-                  clearCfBtn,
-                ]),
-                el("div", { className: "anima-settings-actions" }, [
-                  saveBtn,
-                  testBtn,
-                  openGalBtn,
-                ]),
-                statusEl,
-                makeField("Active Checkpoint", ckptSelect),
-                makeField("Default Negative Prompt", negInput),
-                makeCheckboxRow(
-                  "Ẩn toàn bộ ảnh Anima trong khung chat",
-                  globalHideCheckbox,
-                ),
-                el("hr", { className: "anima-divider" }),
-                wfSection,
-                el("hr", { className: "anima-divider" }),
-                llmSection,
-                el("hr", { className: "anima-divider" }),
-                charHost,
+                connAccordion,
+                modelAccordion,
+                wfAccordion,
+                llmAccordion,
+                charAccordion,
               ],
             ),
           ]),
@@ -2977,13 +3324,17 @@
         statusEl.className = "anima-status is-err";
         statusEl.textContent =
           "Chưa thấy /api/plugins/anima-bridge (kiểm tra plugins/ và enableServerPlugins).";
+        setConnState("err", "No Plugin");
       }
     } catch {
-      // Bỏ qua nếu server chưa sẵn sàng
+      // Ignore if server not ready yet
     }
     loadWorkflowsPanel();
   }
 
+  /* ==========================================================================
+     Lifecycle Init
+     ========================================================================== */
   function init() {
     const ctx = getCtx();
     if (!ctx) {
@@ -3005,7 +3356,7 @@
       const mesEl = btn.closest(".mes");
       const mesId = Number(mesEl?.getAttribute("mesid"));
       if (!mesEl || !Number.isInteger(mesId) || mesId < 0) {
-        alert("[Anima Image] Không đọc được mesid của tin nhắn.");
+        showToast("Không đọc được mesid của tin nhắn.", "err");
         return;
       }
       openPreviewModal(mesId, mesEl);

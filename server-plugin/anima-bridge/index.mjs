@@ -487,6 +487,130 @@ async function uploadRefToComfyUI(cfg, target, rawFilename) {
   };
 }
 
+async function pollComfyHistory(
+  cfg,
+  target,
+  promptId,
+  preferredOutputId,
+  isAborted,
+) {
+  const deadline = Date.now() + cfg.timeout_ms;
+  while (Date.now() < deadline) {
+    if (isAborted()) {
+      return { aborted: true, imageMeta: null };
+    }
+    const histRes = await fetch(
+      `${target}/history/${encodeURIComponent(promptId)}`,
+      {
+        method: "GET",
+        headers: buildHeaders(cfg),
+        redirect: "manual",
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+    if (!histRes.ok) {
+      const text = await histRes.text().catch(() => "");
+      return {
+        error: {
+          status: 502,
+          error_type: classifyHttpError(histRes, text),
+          error: `GET /history failed (HTTP ${histRes.status})`,
+        },
+      };
+    }
+    const histJson = await histRes.json();
+    const entry = histJson?.[promptId];
+    if (entry) {
+      if (entry.status?.status_str === "error") {
+        return {
+          error: {
+            status: 502,
+            error_type: "COMFYUI_EXECUTION_ERROR",
+            error: JSON.stringify(entry.status),
+          },
+        };
+      }
+      let imageMeta = null;
+      const preferredOut = preferredOutputId
+        ? entry.outputs?.[preferredOutputId]
+        : null;
+      if (Array.isArray(preferredOut?.images) && preferredOut.images.length > 0) {
+        imageMeta = preferredOut.images[0];
+      } else {
+        for (const out of Object.values(entry.outputs || {})) {
+          if (Array.isArray(out?.images) && out.images.length > 0) {
+            imageMeta = out.images[0];
+            break;
+          }
+        }
+      }
+      if (imageMeta) return { aborted: false, imageMeta };
+    }
+    await sleep(cfg.poll_interval_ms);
+  }
+  return {
+    error: {
+      status: 504,
+      error_type: "TIMEOUT",
+      error: `Timed out waiting for prompt_id ${promptId}`,
+    },
+  };
+}
+
+async function downloadAndSaveOutputImage(
+  cfg,
+  target,
+  imageMeta,
+  imagesRoot,
+  chatId,
+  seed,
+) {
+  const qs = new URLSearchParams({
+    filename: imageMeta.filename,
+    subfolder: imageMeta.subfolder || "",
+    type: imageMeta.type || "output",
+  });
+  const viewRes = await fetch(`${target}/view?${qs.toString()}`, {
+    method: "GET",
+    headers: buildHeaders(cfg),
+    redirect: "manual",
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!viewRes.ok) {
+    const text = await viewRes.text().catch(() => "");
+    return {
+      error: {
+        status: 502,
+        error_type: classifyHttpError(viewRes, text),
+        error: `GET /view failed (HTTP ${viewRes.status})`,
+      },
+    };
+  }
+
+  const baseDir = path.resolve(imagesRoot, "anima_gen");
+  const safeChat = sanitizeSlug(chatId, "default_chat");
+  const targetDir = path.resolve(baseDir, safeChat);
+  if (!targetDir.startsWith(baseDir + path.sep)) {
+    return {
+      error: {
+        status: 400,
+        error_type: "INVALID_PATH",
+        error: "Invalid chat_id path",
+      },
+    };
+  }
+
+  const imgBuffer = Buffer.from(await viewRes.arrayBuffer());
+  fs.mkdirSync(targetDir, { recursive: true });
+  const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString("hex")}.png`;
+  fs.writeFileSync(path.join(targetDir, outFilename), imgBuffer);
+
+  return {
+    filename: outFilename,
+    image_url: `/user/images/anima_gen/${safeChat}/${outFilename}`,
+  };
+}
+
 export async function init(router) {
   router.get("/config", (_req, res) => {
     res.json(publicConfig(loadConfig()));
@@ -713,9 +837,10 @@ export async function init(router) {
       return res.json({
         ok: true,
         workflow_type: wfType,
-        node_count: Object.keys(wf).length,
+        node_count: Object.keys(cleaned).length,
+        removed_count: removed.length,
         node_map: nodeMap,
-        nodes_summary: summarizeWorkflow(wf),
+        nodes_summary: summarizeWorkflow(cleaned),
       });
     } catch (err) {
       return res
@@ -758,6 +883,11 @@ export async function init(router) {
   // ---- Generate ----
   router.post("/generate", async (req, res) => {
     const cfg = loadConfig();
+    let clientAborted = false;
+    const onClose = () => {
+      if (!res.writableEnded) clientAborted = true;
+    };
+    req.on("close", onClose);
     try {
       const body = await readJsonBody(req);
       const target = normalizeUrl(cfg.target_url);
@@ -890,106 +1020,52 @@ export async function init(router) {
         });
       }
 
-      const deadline = Date.now() + cfg.timeout_ms;
-      let imageMeta = null;
-      while (Date.now() < deadline) {
-        const histRes = await fetch(
-          `${target}/history/${encodeURIComponent(promptId)}`,
-          {
-            method: "GET",
-            headers: buildHeaders(cfg),
-            redirect: "manual",
-            signal: AbortSignal.timeout(10000),
-          },
-        );
-        if (!histRes.ok) {
-          const text = await histRes.text().catch(() => "");
-          return res.status(502).json({
+      const pollResult = await pollComfyHistory(
+        cfg,
+        target,
+        promptId,
+        wfBundle?.node_map?.output_node_id,
+        () => clientAborted,
+      );
+      if (pollResult.aborted) {
+        if (!res.writableEnded) {
+          return res.status(499).json({
             ok: false,
-            error_type: classifyHttpError(histRes, text),
-            error: `GET /history failed (HTTP ${histRes.status})`,
+            error_type: "CLIENT_ABORTED",
+            error: "Client cancelled request",
           });
         }
-        const histJson = await histRes.json();
-        const entry = histJson?.[promptId];
-        if (entry) {
-          if (entry.status?.status_str === "error") {
-            return res.status(502).json({
-              ok: false,
-              error_type: "COMFYUI_EXECUTION_ERROR",
-              error: JSON.stringify(entry.status),
-            });
-          }
-          const preferredId = wfBundle?.node_map?.output_node_id;
-          const preferredOut = preferredId
-            ? entry.outputs?.[preferredId]
-            : null;
-          if (
-            Array.isArray(preferredOut?.images) &&
-            preferredOut.images.length > 0
-          ) {
-            imageMeta = preferredOut.images[0];
-          } else {
-            for (const out of Object.values(entry.outputs || {})) {
-              if (Array.isArray(out?.images) && out.images.length > 0) {
-                imageMeta = out.images[0];
-                break;
-              }
-            }
-          }
-          if (imageMeta) break;
-        }
-        await sleep(cfg.poll_interval_ms);
+        return;
       }
-
-      if (!imageMeta) {
-        return res.status(504).json({
+      if (pollResult.error) {
+        return res.status(pollResult.error.status).json({
           ok: false,
-          error_type: "TIMEOUT",
-          error: `Timed out waiting for prompt_id ${promptId}`,
+          error_type: pollResult.error.error_type,
+          error: pollResult.error.error,
         });
       }
 
-      const qs = new URLSearchParams({
-        filename: imageMeta.filename,
-        subfolder: imageMeta.subfolder || "",
-        type: imageMeta.type || "output",
-      });
-      const viewRes = await fetch(`${target}/view?${qs.toString()}`, {
-        method: "GET",
-        headers: buildHeaders(cfg),
-        redirect: "manual",
-        signal: AbortSignal.timeout(30000),
-      });
-      if (!viewRes.ok) {
-        const text = await viewRes.text().catch(() => "");
-        return res.status(502).json({
+      const saved = await downloadAndSaveOutputImage(
+        cfg,
+        target,
+        pollResult.imageMeta,
+        getUserImagesRoot(req),
+        body.chat_id,
+        seed,
+      );
+      if (saved.error) {
+        return res.status(saved.error.status).json({
           ok: false,
-          error_type: classifyHttpError(viewRes, text),
-          error: `GET /view failed (HTTP ${viewRes.status})`,
+          error_type: saved.error.error_type,
+          error: saved.error.error,
         });
       }
-
-      const imgBuffer = Buffer.from(await viewRes.arrayBuffer());
-      const imagesRoot = getUserImagesRoot(req);
-      const baseDir = path.resolve(imagesRoot, "anima_gen");
-      const safeChat = sanitizeSlug(body.chat_id, "default_chat");
-      const targetDir = path.resolve(baseDir, safeChat);
-      if (!targetDir.startsWith(baseDir + path.sep)) {
-        return res
-          .status(400)
-          .json({ ok: false, error: "Invalid chat_id path" });
-      }
-
-      fs.mkdirSync(targetDir, { recursive: true });
-      const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString("hex")}.png`;
-      fs.writeFileSync(path.join(targetDir, outFilename), imgBuffer);
 
       return res.json({
         ok: true,
         prompt_id: promptId,
-        image_url: `/user/images/anima_gen/${safeChat}/${outFilename}`,
-        filename: outFilename,
+        image_url: saved.image_url,
+        filename: saved.filename,
         workflow_type: workflowType,
         seed,
         width,
@@ -1006,11 +1082,14 @@ export async function init(router) {
         created_at: new Date().toISOString(),
       });
     } catch (err) {
+      if (res.writableEnded || clientAborted) return;
       return res.status(err.error_type ? 502 : 500).json({
         ok: false,
         error_type: err.error_type || "BRIDGE_ERROR",
         error: err.message || String(err),
       });
+    } finally {
+      req.off("close", onClose);
     }
   });
 
