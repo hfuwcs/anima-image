@@ -94,6 +94,294 @@
         getSettings().default_negative_prompt || DEFAULT_NEGATIVE_PROMPT,
     };
   }
+  const POS_RANK = { left: 0, center: 1, right: 2, background: 3 };
+  const SCORE_STRIP_CKPTS = ["anima-aesthetic-v1.1", "anima-2.9b-preview-v1"];
+
+  function getConnectionProfiles() {
+    const profiles = getCtx()?.extensionSettings?.connectionManager?.profiles;
+    return Array.isArray(profiles) ? profiles : [];
+  }
+
+  function extractJsonObject(rawText) {
+    const cleaned = String(rawText || "")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      const start = cleaned.indexOf("{");
+      const end = cleaned.lastIndexOf("}");
+      if (start >= 0 && end > start) {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      }
+      throw new Error(
+        "Không trích xuất được JSON hợp lệ từ phản hồi Orchestrator.",
+      );
+    }
+  }
+
+  function validateOrchestratorOutput(obj, registry) {
+    const errors = [];
+    if (
+      !obj ||
+      typeof obj !== "object" ||
+      !Array.isArray(obj.scenes) ||
+      obj.scenes.length === 0
+    ) {
+      return {
+        ok: false,
+        errors: ['"scenes" phải là mảng có ít nhất 1 phần tử.'],
+      };
+    }
+    const charMap = new Map((registry || []).map((c) => [c.id, c]));
+
+    obj.scenes.forEach((sc, si) => {
+      if (!sc || typeof sc !== "object") {
+        errors.push(`scenes[${si}] không phải object.`);
+        return;
+      }
+      if (!Array.isArray(sc.characters)) {
+        errors.push(`scenes[${si}].characters phải là mảng.`);
+        return;
+      }
+      sc.characters.forEach((c, ci) => {
+        if (!c || typeof c !== "object") {
+          errors.push(`scenes[${si}].characters[${ci}] không phải object.`);
+          return;
+        }
+        if (c.character_id !== null && c.character_id !== undefined) {
+          const rec = charMap.get(c.character_id);
+          if (!rec) {
+            errors.push(
+              `scenes[${si}].characters[${ci}].character_id "${c.character_id}" không tồn tại trong Registry.`,
+            );
+          } else if (
+            c.matched_ref_id !== null &&
+            c.matched_ref_id !== undefined
+          ) {
+            const hasRef = (rec.refs || []).some(
+              (r) => r.ref_id === c.matched_ref_id,
+            );
+            if (!hasRef) {
+              errors.push(
+                `scenes[${si}].characters[${ci}].matched_ref_id "${c.matched_ref_id}" không thuộc nhân vật "${rec.id}".`,
+              );
+            }
+          }
+        } else if (
+          c.matched_ref_id !== null &&
+          c.matched_ref_id !== undefined
+        ) {
+          errors.push(
+            `scenes[${si}].characters[${ci}] có matched_ref_id nhưng character_id là null.`,
+          );
+        }
+      });
+    });
+
+    return { ok: errors.length === 0, errors };
+  }
+
+  // Tầng 2: Deterministic Router & Context Builder (0 token)
+  function routeScene(scene, registry, options = {}) {
+    const mode = options.modeOverride || "Character & Style";
+    const keepStyleInSnapRef = mode === "Character";
+    const charMap = new Map((registry || []).map((c) => [c.id, c]));
+
+    const resolved = (scene.characters || []).map((c) => {
+      const rec = c.character_id ? charMap.get(c.character_id) || null : null;
+      const ref =
+        rec && c.matched_ref_id
+          ? (rec.refs || []).find((r) => r.ref_id === c.matched_ref_id) || null
+          : null;
+      return { raw: c, rec, ref };
+    });
+
+    const withRef = resolved.filter((x) => x.ref !== null);
+    const useT2I =
+      scene.use_ref_recommended === false ||
+      withRef.length === 0 ||
+      resolved.length > 2;
+
+    const baseEnv = {
+      action_and_pose: String(scene.action_and_pose || ""),
+      environment_3_layers: scene.environment_3_layers || {
+        foreground: "",
+        midground: "",
+        background: "",
+      },
+      lighting_and_mood: String(scene.lighting_and_mood || ""),
+      camera_framing: String(scene.camera_framing || ""),
+      rating: String(scene.rating || "safe"),
+    };
+    const characterIds = Array.from(
+      new Set(resolved.filter((x) => x.rec).map((x) => x.rec.id)),
+    );
+
+    if (useT2I) {
+      const preset = SAMPLER_PRESETS[0]; // HYBRID CFG 4.0
+      return {
+        scene_index: scene.scene_index || 1,
+        workflow_type: "anima_t2i",
+        guide_key: "t2i_guide_text",
+        preset_id: preset.id,
+        sampler: preset.sampler,
+        scheduler: preset.scheduler,
+        cfg: preset.cfg,
+        steps: preset.steps,
+        snapref_params: null,
+        refs: [],
+        character_ids: characterIds,
+        worker_payload: {
+          workflow: "anima_t2i",
+          characters: resolved.map((x) => ({
+            display_name: x.raw.display_name || x.rec?.name || "character",
+            position_hint: x.raw.position_hint || "center",
+            identity_tags: x.rec?.identity_tags || "",
+            style_tags: x.rec?.style_tags || "",
+            current_outfit_description: x.raw.current_outfit_description || "",
+          })),
+          ...baseEnv,
+        },
+      };
+    }
+
+    // Nhánh SnapRef v3 (1 hoặc 2 nhân vật, có ít nhất 1 ref)
+    const preset = SAMPLER_PRESETS[1]; // euler_ancestral_cfg_pp + beta CFG 2.3
+    const sortedWithRef = [...withRef].sort(
+      (a, b) =>
+        (POS_RANK[a.raw.position_hint] ?? 1) -
+        (POS_RANK[b.raw.position_hint] ?? 1),
+    );
+    const twoChars = resolved.length === 2;
+    const allRefsMatchOutfit = sortedWithRef.every((x) =>
+      Boolean(x.raw.outfit_matches_ref),
+    );
+    const fidelity = allRefsMatchOutfit ? 0.9 : 0.65;
+    const refs = sortedWithRef.slice(0, 2).map((x) => x.ref.filename);
+
+    const payloadChars = resolved.map((x) => {
+      const hasRef = x.ref !== null;
+      const outfitMatches = hasRef && Boolean(x.raw.outfit_matches_ref);
+      const refSlot = hasRef ? sortedWithRef.indexOf(x) + 1 : null;
+      const entry = {
+        display_name: x.raw.display_name || x.rec?.name || "character",
+        position_hint: x.raw.position_hint || "center",
+        has_ref: hasRef,
+        ref_slot: refSlot,
+      };
+      if (!hasRef) {
+        // Nhân vật không có ref trong cảnh 2 người -> giữ identity + outfit
+        entry.identity_tags = x.rec?.identity_tags || "";
+        entry.current_outfit_description =
+          x.raw.current_outfit_description || "";
+      } else if (!outfitMatches) {
+        // Đổi đồ -> bỏ identity, nạp cờ OUTFIT_SWAP_MODE + trang phục mới
+        entry.outfit_swap_mode = true;
+        entry.current_outfit_description =
+          x.raw.current_outfit_description || "";
+      }
+      if (keepStyleInSnapRef && x.rec?.style_tags) {
+        entry.style_tags = x.rec.style_tags;
+      }
+      return entry;
+    });
+
+    return {
+      scene_index: scene.scene_index || 1,
+      workflow_type: "anima_snapref_v3",
+      guide_key: "snapref_guide_text",
+      preset_id: preset.id,
+      sampler: preset.sampler,
+      scheduler: preset.scheduler,
+      cfg: preset.cfg,
+      steps: preset.steps,
+      snapref_params: {
+        mode,
+        two_characters: twoChars,
+        fidelity,
+      },
+      refs,
+      character_ids: characterIds,
+      worker_payload: {
+        workflow: "anima_snapref_v3",
+        snapref_mode: mode,
+        two_characters: twoChars,
+        outfit_swap_mode: !allRefsMatchOutfit,
+        characters: payloadChars,
+        ...baseEnv,
+      },
+    };
+  }
+
+  function stripScoreTags(prompt, checkpoint) {
+    const lower = String(checkpoint || "").toLowerCase();
+    if (!SCORE_STRIP_CKPTS.some((k) => lower.includes(k))) {
+      return { text: String(prompt || "").trim(), removed: [] };
+    }
+    const removed = [];
+    const kept = String(prompt || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((tag) => {
+        if (!tag) return false;
+        if (/^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(tag)) {
+          removed.push(tag);
+          return false;
+        }
+        return true;
+      });
+    return { text: kept.join(", "), removed };
+  }
+
+  function parseWorkerOutput(rawText, activeCheckpoint, workflowType) {
+    const cleaned = String(rawText || "")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .replace(/^```(?:text|markdown|prompt)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    const m = cleaned.match(
+      /(?:\*\*)?POSITIVE:(?:\*\*)?\s*([\s\S]*?)(?:\n\s*(?:\*\*)?NEGATIVE:(?:\*\*)?\s*([\s\S]*))?$/i,
+    );
+    if (!m || !m[1]?.trim()) {
+      return {
+        ok: false,
+        error: "Không tìm thấy khối POSITIVE: trong phản hồi Worker.",
+      };
+    }
+    const rawPos = m[1].trim();
+    const rawNeg =
+      (m[2] || "").trim() ||
+      getSettings().default_negative_prompt ||
+      DEFAULT_NEGATIVE_PROMPT;
+    const { text: positive, removed } = stripScoreTags(
+      rawPos,
+      activeCheckpoint,
+    );
+    const tagCount = countPromptTags(positive);
+    const tagLimit = workflowType === "anima_snapref_v3" ? 40 : 48;
+    return {
+      ok: true,
+      positive,
+      negative: rawNeg,
+      stripped_score_tags: removed,
+      tag_count: tagCount,
+      tag_limit: tagLimit,
+      over_limit: tagCount > tagLimit,
+    };
+  }
+
+  //chore: delete after debug
+  globalThis.__animaDebug = {
+    extractJsonObject,
+    validateOrchestratorOutput,
+    routeScene,
+    parseWorkerOutput,
+    getConnectionProfiles,
+  };
+
   let editingState = null;
   let initialized = false;
   let fieldSeq = 0;
@@ -128,6 +416,17 @@
     if (typeof s.default_negative_prompt !== "string")
       s.default_negative_prompt = DEFAULT_NEGATIVE_PROMPT;
     if (!Array.isArray(s.characters)) s.characters = [];
+    if (typeof s.orchestrator_profile_id !== "string")
+      s.orchestrator_profile_id = "";
+    if (typeof s.worker_profile_id !== "string") s.worker_profile_id = "";
+    if (
+      !Number.isFinite(Number(s.context_window_messages)) ||
+      Number(s.context_window_messages) < 0
+    ) {
+      s.context_window_messages = 4;
+    }
+    if (typeof s.t2i_guide_text !== "string") s.t2i_guide_text = "";
+    if (typeof s.snapref_guide_text !== "string") s.snapref_guide_text = "";
     return s;
   }
 
@@ -1757,6 +2056,135 @@
       },
     });
 
+    // Vị trí: trong mountSettingsPanel(), thêm NGAY TRƯỚC dòng const charHost = el('div', ...);
+
+    const buildProfileOptions = (selectedId) => [
+      el("option", {
+        value: "",
+        text: "(Chưa chọn profile)",
+        selected: !selectedId,
+      }),
+      ...getConnectionProfiles().map((p) =>
+        el("option", {
+          value: p.id,
+          text: p.name || p.id,
+          selected: p.id === selectedId,
+        }),
+      ),
+    ];
+
+    const orchSelect = el(
+      "select",
+      {
+        className: "text_pole",
+        onChange: () => {
+          settings.orchestrator_profile_id = orchSelect.value;
+          saveSettings();
+        },
+      },
+      buildProfileOptions(settings.orchestrator_profile_id),
+    );
+
+    const workerSelect = el(
+      "select",
+      {
+        className: "text_pole",
+        onChange: () => {
+          settings.worker_profile_id = workerSelect.value;
+          saveSettings();
+        },
+      },
+      buildProfileOptions(settings.worker_profile_id),
+    );
+
+    const refreshProfilesBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn",
+      text: "Làm mới danh sách Profile",
+      onClick: () => {
+        orchSelect.textContent = "";
+        workerSelect.textContent = "";
+        buildProfileOptions(settings.orchestrator_profile_id).forEach((o) =>
+          orchSelect.appendChild(o),
+        );
+        buildProfileOptions(settings.worker_profile_id).forEach((o) =>
+          workerSelect.appendChild(o),
+        );
+      },
+    });
+
+    const ctxWindowInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      min: "0",
+      max: "20",
+      value: String(settings.context_window_messages),
+      onChange: () => {
+        settings.context_window_messages = Math.max(
+          0,
+          Math.min(20, Number(ctxWindowInput.value) || 0),
+        );
+        ctxWindowInput.value = String(settings.context_window_messages);
+        saveSettings();
+      },
+    });
+
+    const makeGuideControl = (labelText, settingKey) => {
+      const info = el("span", {
+        className: "anima-muted",
+        text: settings[settingKey]
+          ? `Đã lưu ${settings[settingKey].length} ký tự`
+          : "Chưa có nội dung",
+      });
+      const area = el("textarea", {
+        className: "text_pole",
+        rows: "3",
+        placeholder: "Paste nội dung hoặc nạp file .txt bên dưới",
+        onChange: () => {
+          settings[settingKey] = area.value;
+          info.textContent = area.value
+            ? `Đã lưu ${area.value.length} ký tự`
+            : "Chưa có nội dung";
+          saveSettings();
+        },
+      });
+      area.value = settings[settingKey] || "";
+      const fileBtn = el("input", {
+        type: "file",
+        accept: ".txt,.md,text/plain",
+        onChange: async () => {
+          const f = fileBtn.files?.[0];
+          fileBtn.value = "";
+          if (!f) return;
+          const text = await f.text();
+          area.value = text;
+          settings[settingKey] = text;
+          info.textContent = `Đã nạp ${f.name} (${text.length} ký tự)`;
+          saveSettings();
+        },
+      });
+      return el("div", { className: "anima-field" }, [
+        makeField(labelText, area),
+        makeField("Nạp từ file .txt", fileBtn),
+        info,
+      ]);
+    };
+
+    const llmSection = el("div", { className: "anima-char-section" }, [
+      el("div", { className: "anima-section-header" }, [
+        el("strong", { text: "LLM Pipeline Profiles & Guides" }),
+        refreshProfilesBtn,
+      ]),
+      makeField("Orchestrator Profile (Tầng 1)", orchSelect),
+      makeField("Worker Profile (Tầng 3)", workerSelect),
+      makeField("Context Window (số tin liền trước)", ctxWindowInput),
+      makeGuideControl("T2I Guide (anima-t2i-en.txt)", "t2i_guide_text"),
+      makeGuideControl(
+        "SnapRef Guide (anima-snapref-en.txt)",
+        "snapref_guide_text",
+      ),
+    ]);
+
     const charHost = el("div", { className: "anima-char-section" });
     renderCharacterRegistry(charHost);
 
@@ -1785,7 +2213,7 @@
                 el("div", { className: "anima-settings-actions" }, [
                   saveBtn,
                   testBtn,
-                  openGalBtn
+                  openGalBtn,
                 ]),
                 statusEl,
                 makeField("Active Checkpoint", ckptSelect),
@@ -1794,6 +2222,8 @@
                   "Ẩn toàn bộ ảnh Anima trong khung chat",
                   globalHideCheckbox,
                 ),
+                el("hr", { className: "anima-divider" }),
+                llmSection,
                 el("hr", { className: "anima-divider" }),
                 charHost,
               ],
