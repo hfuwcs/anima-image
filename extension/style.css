@@ -31,7 +31,6 @@
 /* Lock body scroll while a modal or lightbox is open */
 body.anima-modal-open {
     overflow: hidden !important;
-    touch-action: none;
 }
 
 /* Subtle animations */
@@ -495,12 +494,20 @@ body.anima-modal-open {
    Message Inline Gallery
    ========================================================================== */
 .anima-msg-gallery {
+    position: relative;
+    z-index: 1;
     margin-top: 12px;
     padding: 10px;
     border-radius: var(--anima-radius-md);
     border: 1px solid var(--anima-border);
     background: var(--anima-surface);
     backdrop-filter: blur(8px);
+}
+
+.anima-msg-gallery button,
+.anima-settings-actions button {
+    pointer-events: auto;
+    touch-action: manipulation;
 }
 
 .anima-msg-gallery.is-collapsed {
@@ -547,6 +554,8 @@ body.anima-modal-open {
     background: transparent;
     cursor: zoom-in;
     overflow: hidden;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
 }
 
 .anima-img-media-btn img,
@@ -555,6 +564,7 @@ body.anima-modal-open {
     width: 100%;
     height: auto;
     aspect-ratio: auto;
+    pointer-events: none;
     transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -604,18 +614,21 @@ body.anima-modal-open {
 .anima-modal-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 20000;
+    z-index: 30000;
+    pointer-events: auto;
     background: rgba(6, 9, 15, 0.72);
     backdrop-filter: blur(5px);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 16px;
+    overscroll-behavior: contain;
     animation: animaFadeIn 160ms ease-out;
 }
 
 .anima-modal {
     width: min(640px, 100%);
+    max-height: 90vh;
     max-height: 90dvh;
     border-radius: var(--anima-radius-lg);
     border: 1px solid var(--anima-border-strong);
@@ -995,19 +1008,22 @@ body.anima-modal-open {
 .anima-lightbox-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 21000;
+    z-index: 31000;
+    pointer-events: auto;
     background: rgba(5, 7, 12, 0.88);
     backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 16px;
+    overscroll-behavior: contain;
     animation: animaFadeIn 150ms ease-out;
 }
 
 .anima-lightbox {
     position: relative;
     width: min(1020px, 100%);
+    max-height: 92vh;
     max-height: 92dvh;
     overflow: hidden;
     border-radius: var(--anima-radius-lg);
@@ -1042,6 +1058,7 @@ body.anima-modal-open {
 .anima-lightbox-media img {
     display: block;
     max-width: 100%;
+    max-height: 90vh;
     max-height: 90dvh;
     width: auto;
     height: auto;
@@ -1172,6 +1189,7 @@ body.anima-modal-open {
 
     .anima-lightbox {
         grid-template-columns: 1fr;
+        max-height: 94vh;
         max-height: 94dvh;
         overflow-y: auto;
     }
@@ -1181,6 +1199,7 @@ body.anima-modal-open {
     }
 
     .anima-lightbox-media img {
+        max-height: 52vh;
         max-height: 52dvh;
     }
 
@@ -1205,6 +1224,7 @@ body.anima-modal-open {
     .anima-modal,
     .anima-modal-wide {
         width: 100%;
+        max-height: 92vh;
         max-height: 92dvh;
         border-radius: 16px 16px 0 0;
         border-left: none;

@@ -62,6 +62,7 @@
   let fieldSeq = 0;
   let decorateTimer = null;
   let toastTimer = null;
+  let activeGalleryNav = [];
 
   /* ==========================================================================
      Context, Settings & API Helpers
@@ -161,11 +162,11 @@
   }
 
   function isSafeImageUrl(url) {
-    return (
-      typeof url === "string" &&
-      /^\/user\/images\/[a-zA-Z0-9_./-]+$/.test(url) &&
-      !url.includes("..")
-    );
+    if (typeof url !== "string") return false;
+    const trimmed = url.trim();
+    if (!trimmed.startsWith("/user/images/")) return false;
+    if (trimmed.includes("..") || trimmed.includes("\\")) return false;
+    return /^\/user\/images\/[a-zA-Z0-9_./%+()\- ]+$/.test(trimmed);
   }
 
   function isSafeRefUrl(filename) {
@@ -964,7 +965,6 @@
     const settings = getSettings();
     const isHidden = Boolean(settings.global_hide_images || store.collapsed);
     const validItems = store.items.filter((x) => isSafeImageUrl(x.image_url));
-    const navList = validItems.map((item) => ({ item, mesId }));
 
     const container = el("div", {
       className: `anima-msg-gallery${isHidden ? " is-collapsed" : ""}`,
@@ -990,7 +990,7 @@
       type: "button",
       className: "anima-mini-btn",
       text: "Gallery",
-      onClick: () => openGalleryDrawer(),
+      "data-anima-action": "open-gallery",
     });
 
     container.appendChild(
@@ -1003,7 +1003,10 @@
     if (!isHidden) {
       const grid = el("div", { className: "anima-img-grid" });
       validItems.forEach((item, navIdx) => {
-        const openItem = () => openLightbox(item, mesId, navList, navIdx);
+        const itemIdStr =
+          item.item_id !== undefined && item.item_id !== null
+            ? String(item.item_id)
+            : "";
 
         const mediaBtn = el(
           "button",
@@ -1012,7 +1015,10 @@
             className: "anima-img-media-btn",
             title: "Nhấn để xem chi tiết & metadata",
             "aria-label": `Xem ảnh ${item.workflow_type || "anima"} seed ${item.seed}`,
-            onClick: openItem,
+            "data-anima-action": "open-lightbox",
+            "data-anima-mesid": String(mesId),
+            "data-anima-itemid": itemIdStr,
+            "data-anima-idx": String(navIdx),
           },
           [
             el("img", {
@@ -1029,7 +1035,10 @@
           className: "anima-mini-btn",
           text: "Info",
           title: "Xem metadata & prompt",
-          onClick: openItem,
+          "data-anima-action": "open-lightbox",
+          "data-anima-mesid": String(mesId),
+          "data-anima-itemid": itemIdStr,
+          "data-anima-idx": String(navIdx),
         });
 
         const delBtn = el("button", {
@@ -1118,7 +1127,12 @@
 
   function openLightbox(item, mesId, navList = null, navIndex = 0) {
     document.querySelector(".anima-lightbox-backdrop")?.remove();
-    if (!isSafeImageUrl(item?.image_url)) return;
+    if (!isSafeImageUrl(item?.image_url)) {
+      console.warn("[anima-image] Rejected image_url in lightbox:", item?.image_url);
+      showToast("URL ảnh không hợp lệ hoặc không được hỗ trợ.", "err");
+      syncBodyScrollLock();
+      return;
+    }
 
     const hasNav = Array.isArray(navList) && navList.length > 1;
     const backdrop = el("div", { className: "anima-lightbox-backdrop" });
@@ -1295,10 +1309,11 @@
 
     const chars = getSettings().characters || [];
     const charFilter = el("select", { className: "text_pole" }, [
-      el("option", { value: "all", text: "Tất cả nhân vật" }),
+      el("option", { value: "all", text: "Tất cả nhân vật", selected: true }),
       ...chars.map((c) => el("option", { value: c.id, text: c.name || c.id })),
       el("option", { value: "other", text: "Other / Chưa gán" }),
     ]);
+    charFilter.value = "all";
 
     let wfValue = "all";
     const wfChips = [
@@ -1330,7 +1345,7 @@
 
     const renderGrid = () => {
       grid.textContent = "";
-      const cv = charFilter.value;
+      const cv = charFilter.value || "all";
       const filtered = allItems.filter(({ item }) => {
         if (wfValue !== "all" && item.workflow_type !== wfValue) return false;
         if (cv === "all") return true;
@@ -1340,6 +1355,7 @@
       });
 
       countLabel.textContent = `Hiển thị ${filtered.length} / ${allItems.length} ảnh`;
+      activeGalleryNav = filtered;
       if (filtered.length === 0) {
         grid.appendChild(
           el("div", {
@@ -1356,7 +1372,9 @@
           {
             type: "button",
             className: "anima-img-media-btn",
-            onClick: () => openLightbox(item, mesId, filtered, idx),
+            "aria-label": `Xem ảnh #${mesId} seed ${item.seed}`,
+            "data-anima-action": "open-lightbox-gallery",
+            "data-anima-idx": String(idx),
           },
           [
             el("img", {
@@ -2883,7 +2901,7 @@
       type: "button",
       className: "menu_button",
       text: "Mở Gallery",
-      onClick: () => openGalleryDrawer(),
+      "data-anima-action": "open-gallery",
     });
 
     // --- Section 2: Model & Display ---
@@ -3347,20 +3365,95 @@
     mountSettingsPanel();
     scheduleDecorate();
 
-    document.addEventListener("click", (e) => {
-      const btn = e.target?.closest?.(".anima-trigger-btn");
-      if (!btn) return;
-      e.preventDefault();
-      e.stopPropagation();
+    document.addEventListener(
+      "click",
+      (e) => {
+        const trigger = e.target?.closest?.(".anima-trigger-btn");
+        if (trigger) {
+          e.preventDefault();
+          e.stopPropagation();
 
-      const mesEl = btn.closest(".mes");
-      const mesId = Number(mesEl?.getAttribute("mesid"));
-      if (!mesEl || !Number.isInteger(mesId) || mesId < 0) {
-        showToast("Không đọc được mesid của tin nhắn.", "err");
-        return;
-      }
-      openPreviewModal(mesId, mesEl);
-    });
+          const mesEl = trigger.closest(".mes");
+          const mesId = Number(mesEl?.getAttribute("mesid"));
+          if (!mesEl || !Number.isInteger(mesId) || mesId < 0) {
+            showToast("Không đọc được mesid của tin nhắn.", "err");
+            return;
+          }
+          openPreviewModal(mesId, mesEl);
+          return;
+        }
+
+        const actionEl = e.target?.closest?.("[data-anima-action]");
+        if (!actionEl) return;
+        const action = actionEl.getAttribute("data-anima-action");
+        if (action === "open-gallery") {
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            openGalleryDrawer();
+          } catch (err) {
+            console.error("[anima-image] openGalleryDrawer failed:", err);
+            showToast(`Không mở được Gallery: ${err.message || err}`, "err");
+          }
+          return;
+        }
+
+        if (action === "open-lightbox-gallery") {
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            const idx = Number(actionEl.getAttribute("data-anima-idx"));
+            const entry =
+              Number.isInteger(idx) && idx >= 0 ? activeGalleryNav[idx] : null;
+            if (!entry) {
+              showToast("Không tìm thấy dữ liệu ảnh trong Gallery.", "err");
+              return;
+            }
+            openLightbox(entry.item, entry.mesId, activeGalleryNav, idx);
+          } catch (err) {
+            console.error("[anima-image] openLightbox (gallery) failed:", err);
+            showToast(`Không mở được ảnh: ${err.message || err}`, "err");
+          }
+          return;
+        }
+
+        if (action === "open-lightbox") {
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            const mesId = Number(actionEl.getAttribute("data-anima-mesid"));
+            const itemId = actionEl.getAttribute("data-anima-itemid") || "";
+            const fallbackIdx = Number(actionEl.getAttribute("data-anima-idx"));
+            const msg = getCtx()?.chat?.[mesId];
+            const store = getMessageStore(msg, false);
+            const validItems = (store?.items || []).filter((x) =>
+              isSafeImageUrl(x.image_url),
+            );
+            const navList = validItems.map((item) => ({ item, mesId }));
+            let navIdx = itemId
+              ? validItems.findIndex((x) => String(x.item_id ?? "") === itemId)
+              : -1;
+            if (
+              navIdx < 0 &&
+              Number.isInteger(fallbackIdx) &&
+              fallbackIdx >= 0 &&
+              fallbackIdx < validItems.length
+            ) {
+              navIdx = fallbackIdx;
+            }
+            if (navIdx < 0) {
+              showToast("Không tìm thấy dữ liệu ảnh trong tin nhắn.", "err");
+              return;
+            }
+            openLightbox(validItems[navIdx], mesId, navList, navIdx);
+          } catch (err) {
+            console.error("[anima-image] openLightbox failed:", err);
+            showToast(`Không mở được ảnh: ${err.message || err}`, "err");
+          }
+        }
+      },
+      true,
+    );
 
     const ev = ctx.eventSource;
     const types = ctx.eventTypes || ctx.event_types || {};
