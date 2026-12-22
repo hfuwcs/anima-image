@@ -2563,7 +2563,7 @@
     const saveBtn = el("button", {
       type: "button",
       className: "menu_button",
-      text: "Lưu Target URL",
+      text: "Lưu kết nối (URL + CF Token)",
       onClick: async () => {
         statusEl.className = "anima-status";
         statusEl.textContent = "Đang lưu...";
