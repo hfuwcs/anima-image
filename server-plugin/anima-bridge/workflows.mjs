@@ -614,7 +614,7 @@ function buildBuiltinWorkflows() {
       short_label: "T2I",
       model_family: "anima",
       category: "t2i",
-      badge_color: "#60a5fa",
+      badge_color: "#38bdf8",
       enabled: true,
       capabilities: {
         supports_negative_prompt: true,
@@ -624,12 +624,12 @@ function buildBuiltinWorkflows() {
         supports_init_image: false,
         supports_mask: false,
         supports_snapref: false,
-        requires_ai_prompt: false,
+        requires_ai_prompt: true,
       },
       size_mode: "width_height",
       defaults: {
-        width: 1024,
-        height: 1024,
+        width: 832,
+        height: 1216,
         test_width: 512,
         test_height: 320,
         aspect_ratio: "1:1 (Square)",
@@ -637,17 +637,17 @@ function buildBuiltinWorkflows() {
         test_megapixels: 0.5,
         multiple: 32,
         steps: 30,
-        test_steps: 20,
-        cfg: 2.3,
+        test_steps: 12,
+        cfg: 4.0,
         sampler: "hybrid",
         scheduler: "beta",
-        preset_id: "default",
+        preset_id: "hybrid",
       },
       prompt: {
         format: "tags",
-        guide_key: "anima_tags",
-        tag_limit: 0,
-        strip_score_on: false,
+        guide_key: "t2i_guide_text",
+        tag_limit: 48,
+        strip_score_on: ["anima-aesthetic-v1.1", "anima-2.9b-preview-v1"],
       },
       routing: {
         auto_route: true,
@@ -675,12 +675,12 @@ function buildBuiltinWorkflows() {
         supports_init_image: false,
         supports_mask: false,
         supports_snapref: true,
-        requires_ai_prompt: false,
+        requires_ai_prompt: true,
       },
       size_mode: "width_height",
       defaults: {
-        width: 1024,
-        height: 1024,
+        width: 832,
+        height: 1216,
         test_width: 512,
         test_height: 320,
         aspect_ratio: "1:1 (Square)",
@@ -688,17 +688,17 @@ function buildBuiltinWorkflows() {
         test_megapixels: 0.5,
         multiple: 32,
         steps: 30,
-        test_steps: 20,
+        test_steps: 12,
         cfg: 2.3,
-        sampler: "hybrid",
+        sampler: "euler_ancestral_cfg_pp",
         scheduler: "beta",
-        preset_id: "default",
+        preset_id: "cfgpp",
       },
       prompt: {
         format: "tags",
-        guide_key: "anima_tags",
-        tag_limit: 0,
-        strip_score_on: false,
+        guide_key: "snapref_guide_text",
+        tag_limit: 40,
+        strip_score_on: ["anima-aesthetic-v1.1", "anima-2.9b-preview-v1"],
       },
       routing: {
         auto_route: true,
@@ -776,9 +776,20 @@ function normalizeProfile(raw, idFallback) {
     },
     prompt: {
       format: prompt.format === "natural_language" ? "natural_language" : "tags",
-      guide_key: String(prompt.guide_key || (prompt.format === "natural_language" ? "natural_en" : "anima_tags")),
+      guide_key: String(
+        prompt.guide_key ||
+          (prompt.format === "natural_language"
+            ? "natural_en"
+            : id === "anima_snapref_v3"
+              ? "snapref_guide_text"
+              : "t2i_guide_text"),
+      ),
       tag_limit: Math.max(0, Number(prompt.tag_limit) || 0),
-      strip_score_on: Boolean(prompt.strip_score_on),
+      strip_score_on: Array.isArray(prompt.strip_score_on)
+        ? prompt.strip_score_on
+        : prompt.strip_score_on
+          ? ["anima-aesthetic-v1.1", "anima-2.9b-preview-v1"]
+          : [],
     },
     routing: {
       auto_route: routing.auto_route === true,

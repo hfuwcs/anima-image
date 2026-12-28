@@ -849,7 +849,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     });
 
     formHost.appendChild(
-      el("div", { className: "anima-row" }, [
+      el("div", { className: "anima-row anima-row-stack-mobile" }, [
         makeField("Workflow", workflowSelect),
         makeField("Branch Preset", presetSelect),
       ]),
@@ -1306,7 +1306,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         el("div", { className: "anima-row" }, [
           makeField("Width", widthInput),
           makeField("Height", heightInput),
-          makeField("Seed (-1 = random)", seedInput),
+          makeField("Seed (-1 = random)", seedInput, "anima-field anima-field-full"),
         ]),
       );
     } else if (sizeMode === "resolution_selector") {
@@ -1379,7 +1379,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     } else {
       // auto_from_image
       formHost.appendChild(
-        el("div", { className: "anima-row" }, [
+        el("div", { className: "anima-row anima-row-stack-mobile" }, [
           el("div", { className: "anima-field" }, [
             el("label", { text: "Kích thước" }),
             el("div", {
