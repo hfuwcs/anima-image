@@ -1,0 +1,698 @@
+import { PLUGIN_BASE } from "./constants.js";
+import {
+  apiFetch,
+  getCtx,
+  getMessageStore,
+  getSafeChatId,
+  getSettings,
+  persistChat,
+} from "./context.js";
+import { el, makeWfPill, showToast, syncBodyScrollLock } from "./dom.js";
+import {
+  getJobsState,
+  getMinimizedModal,
+  setJobsState,
+} from "./state.js";
+
+let jobCallbacks = {
+  onMessageUpdated: null,
+  onOpenLightbox: null,
+  onJumpToMessage: null,
+};
+
+let sseSource = null;
+let sseReconnectTimer = null;
+let sseBackoffMs = 2000;
+let pollTimer = null;
+let isSyncingUnattached = false;
+let activeDrawerFilter = "all";
+let drawerRefreshFn = null;
+
+const JOB_STATUS_LABELS = {
+  queued: "Đang chờ",
+  running: "Đang chạy",
+  completed: "Hoàn tất",
+  failed: "Lỗi",
+  cancelled: "Đã hủy",
+};
+
+export function configureJobCallbacks({
+  onMessageUpdated,
+  onOpenLightbox,
+  onJumpToMessage,
+} = {}) {
+  if (typeof onMessageUpdated === "function")
+    jobCallbacks.onMessageUpdated = onMessageUpdated;
+  if (typeof onOpenLightbox === "function")
+    jobCallbacks.onOpenLightbox = onOpenLightbox;
+  if (typeof onJumpToMessage === "function")
+    jobCallbacks.onJumpToMessage = onJumpToMessage;
+}
+
+function buildJobsQuery(params = {}) {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v === undefined || v === null || v === "") continue;
+    sp.set(k, String(v));
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : "";
+}
+
+function formatElapsed(job) {
+  const startRaw = job?.started_at || job?.created_at;
+  const endRaw = job?.finished_at || job?.completed_at || Date.now();
+  const startMs =
+    typeof startRaw === "number" ? startRaw : Date.parse(startRaw || "");
+  const endMs = typeof endRaw === "number" ? endRaw : Date.parse(endRaw || "");
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return "";
+  const sec = Math.max(0, Math.round((endMs - startMs) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  return `${min}m ${sec % 60}s`;
+}
+
+function extractJobImages(job) {
+  const result = job?.result;
+  if (Array.isArray(result?.images) && result.images.length > 0) {
+    return result.images.filter((img) => img?.image_url);
+  }
+  if (result?.image_url) {
+    return [result];
+  }
+  return [];
+}
+
+function maybeNotifyCompleted(job, attachedCount) {
+  const settings = getSettings();
+  if (!settings.enable_notifications) return;
+  if (!document.hidden) return;
+  if (typeof Notification === "undefined") return;
+  if (Notification.permission !== "granted") return;
+  try {
+    const title = "Anima Image";
+    const sceneLabel = job.scene_index ? `Scene ${job.scene_index}` : "Ảnh mới";
+    new Notification(title, {
+      body: `Hoàn tất #${job.mes_id} · ${sceneLabel} (${attachedCount} ảnh)`,
+    });
+  } catch {
+    // Ignore browser notification errors
+  }
+}
+
+export async function fetchJobs(params = {}) {
+  const data = await apiFetch(`/jobs${buildJobsQuery(params)}`);
+  const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+  setJobsState({
+    jobs,
+    active_count: data?.active_count,
+    queued_count: data?.queued_count,
+  });
+  renderJobPill();
+  drawerRefreshFn?.();
+
+  const chatId = getSafeChatId();
+  const hasUnattachedForChat = jobs.some(
+    (j) =>
+      j &&
+      j.status === "completed" &&
+      !j.attached_ack &&
+      String(j.chat_id || "") === chatId,
+  );
+  if (hasUnattachedForChat) {
+    void syncUnattachedJobsForCurrentChat();
+  }
+  return data;
+}
+
+export async function enqueueJobs(jobPayloads) {
+  const payloadArray = Array.isArray(jobPayloads) ? jobPayloads : [jobPayloads];
+  const res = await apiFetch("/jobs", {
+    method: "POST",
+    json: { jobs: payloadArray },
+  });
+  try {
+    await fetchJobs();
+  } catch {
+    if (Array.isArray(res?.jobs)) {
+      const prev = getJobsState();
+      const merged = [...res.jobs, ...prev.jobs];
+      setJobsState({ jobs: merged });
+      renderJobPill();
+    }
+  }
+  ensurePolling();
+  return res;
+}
+
+export async function cancelJob(id) {
+  const res = await apiFetch(`/jobs/${encodeURIComponent(id)}/cancel`, {
+    method: "POST",
+  });
+  await fetchJobs().catch(() => {});
+  return res;
+}
+
+export async function retryJob(id, opts = {}) {
+  const res = await apiFetch(`/jobs/${encodeURIComponent(id)}/retry`, {
+    method: "POST",
+    json: opts,
+  });
+  await fetchJobs().catch(() => {});
+  ensurePolling();
+  return res;
+}
+
+export async function cleanupJobs() {
+  const res = await apiFetch("/jobs/cleanup", { method: "DELETE" });
+  await fetchJobs().catch(() => {});
+  return res;
+}
+
+export async function syncUnattachedJobsForCurrentChat() {
+  if (isSyncingUnattached) return 0;
+  isSyncingUnattached = true;
+  let totalAttached = 0;
+
+  try {
+    const ctx = getCtx();
+    const chatId = getSafeChatId();
+    if (!ctx?.chat || !chatId) return 0;
+
+    let jobs = [];
+    try {
+      const data = await apiFetch(
+        `/jobs${buildJobsQuery({
+          chat_id: chatId,
+          status: "completed",
+          unattached: 1,
+        })}`,
+      );
+      jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    } catch {
+      jobs = (getJobsState().jobs || []).filter(
+        (j) =>
+          j &&
+          j.status === "completed" &&
+          !j.attached_ack &&
+          String(j.chat_id || "") === chatId,
+      );
+    }
+
+    for (const job of jobs) {
+      if (!job || job.status !== "completed" || job.attached_ack) continue;
+      if (job.chat_id && String(job.chat_id) !== chatId) continue;
+
+      const mesId = Number(job.mes_id);
+      const msg = Number.isInteger(mesId) ? ctx.chat[mesId] : null;
+      if (!msg) continue;
+
+      const images = extractJobImages(job);
+      if (images.length === 0) continue;
+
+      const store = getMessageStore(msg, true);
+      let addedCount = 0;
+
+      for (const img of images) {
+        const nodeId = img.output_node_id || "";
+        const alreadyExists = store.items.some(
+          (item) =>
+            item &&
+            item.job_id === job.id &&
+            (item.output_node_id || "") === nodeId,
+        );
+        if (alreadyExists) continue;
+
+        const payload = job.payload || {};
+        store.items.push({
+          id: `${job.id}${nodeId ? `_${nodeId}` : ""}`,
+          job_id: job.id,
+          output_node_id: nodeId,
+          output_label: img.output_label || img.label || "",
+          image_url: img.image_url,
+          filename: img.filename || "",
+          workflow_type:
+            img.workflow_type ||
+            job.workflow_type ||
+            payload.workflow_type ||
+            "anima_t2i",
+          scene_index: job.scene_index ?? payload.scene_index ?? 1,
+          positive_prompt:
+            img.positive_prompt ||
+            job.result?.positive_prompt ||
+            payload.positive_prompt ||
+            "",
+          negative_prompt:
+            img.negative_prompt ||
+            job.result?.negative_prompt ||
+            payload.negative_prompt ||
+            "",
+          seed: img.seed ?? job.result?.seed ?? payload.seed ?? -1,
+          width: img.width ?? job.result?.width ?? payload.width ?? null,
+          height: img.height ?? job.result?.height ?? payload.height ?? null,
+          steps: payload.steps ?? null,
+          cfg: payload.cfg ?? null,
+          sampler: payload.sampler || "",
+          scheduler: payload.scheduler || "",
+          checkpoint: payload.checkpoint || "",
+          refs: Array.isArray(payload.refs) ? payload.refs : [],
+          mode: payload.mode || "",
+          two_characters: Boolean(payload.two_characters),
+          fidelity: payload.fidelity ?? null,
+          created_at: job.finished_at || job.completed_at || Date.now(),
+        });
+        addedCount++;
+      }
+
+      if (addedCount > 0) {
+        store.collapsed = false;
+        await persistChat();
+        jobCallbacks.onMessageUpdated?.(mesId);
+        totalAttached += addedCount;
+        showToast(
+          `Đã đính kèm ${addedCount} ảnh mới (#${mesId} · Scene ${job.scene_index || 1})`,
+          "ok",
+        );
+        maybeNotifyCompleted(job, addedCount);
+      }
+
+      try {
+        await apiFetch(`/jobs/${encodeURIComponent(job.id)}/ack`, {
+          method: "POST",
+        });
+        job.attached_ack = true;
+      } catch {
+        // Non-fatal: will retry ack on next sync
+      }
+    }
+  } finally {
+    isSyncingUnattached = false;
+  }
+
+  return totalAttached;
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function ensurePolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => {
+    const state = getJobsState();
+    const shouldPoll =
+      !state.sseConnected || state.active_count > 0 || state.queued_count > 0;
+    if (!shouldPoll) {
+      stopPolling();
+      return;
+    }
+    void fetchJobs().catch(() => {});
+  }, 2500);
+}
+
+function connectSSE() {
+  if (typeof EventSource === "undefined") {
+    setJobsState({ sseConnected: false });
+    ensurePolling();
+    return;
+  }
+
+  if (sseSource) {
+    try {
+      sseSource.close();
+    } catch {
+      // Ignore close error
+    }
+    sseSource = null;
+  }
+  clearTimeout(sseReconnectTimer);
+
+  try {
+    sseSource = new EventSource(`${PLUGIN_BASE}/jobs/stream`);
+  } catch {
+    setJobsState({ sseConnected: false });
+    ensurePolling();
+    return;
+  }
+
+  sseSource.onopen = () => {
+    sseBackoffMs = 2000;
+    setJobsState({ sseConnected: true });
+    const state = getJobsState();
+    if (state.active_count === 0 && state.queued_count === 0) {
+      stopPolling();
+    }
+  };
+
+  sseSource.addEventListener("job_update", () => {
+    void fetchJobs().catch(() => {});
+  });
+
+  sseSource.onerror = () => {
+    setJobsState({ sseConnected: false });
+    ensurePolling();
+    try {
+      sseSource?.close();
+    } catch {
+      // Ignore close error
+    }
+    sseSource = null;
+    clearTimeout(sseReconnectTimer);
+    const delay = sseBackoffMs;
+    sseBackoffMs = Math.min(30000, sseBackoffMs * 2);
+    sseReconnectTimer = setTimeout(connectSSE, delay);
+  };
+}
+
+export function initJobSync() {
+  connectSSE();
+  void fetchJobs().catch(() => {});
+  renderJobPill();
+  ensurePolling();
+}
+
+export function renderJobPill() {
+  const state = getJobsState();
+  const minimized = getMinimizedModal();
+  const failedCount = (state.jobs || []).filter(
+    (j) => j?.status === "failed",
+  ).length;
+  const activeCount = state.active_count || 0;
+  const queuedCount = state.queued_count || 0;
+  const totalLive = activeCount + queuedCount;
+
+  const existingPill = document.querySelector(".anima-job-pill-wrap");
+  if (!minimized && totalLive === 0 && failedCount === 0 && state.jobs.length === 0) {
+    existingPill?.remove();
+    return;
+  }
+
+  let wrap = existingPill;
+  if (!wrap) {
+    wrap = el("div", {
+      className: "anima-job-pill-wrap",
+      style: "bottom: calc(16px + env(safe-area-inset-bottom, 0px))",
+    });
+    document.body.appendChild(wrap);
+  }
+  wrap.textContent = "";
+
+  if (minimized) {
+    const minPill = el(
+      "button",
+      {
+        type: "button",
+        className: "anima-job-pill is-minimized",
+        title: minimized.label || "Mở lại AI Pipeline",
+        onClick: () => {
+          minimized.onRestore?.();
+        },
+      },
+      [
+        el("span", { className: "anima-spinner", "aria-hidden": "true" }),
+        el("span", {
+          text: minimized.label || "AI Pipeline đang chạy...",
+        }),
+      ],
+    );
+    wrap.appendChild(minPill);
+  }
+
+  if (totalLive > 0 || failedCount > 0 || state.jobs.length > 0) {
+    const parts = [];
+    if (activeCount > 0) parts.push(`${activeCount} chạy`);
+    if (queuedCount > 0) parts.push(`${queuedCount} chờ`);
+    const label =
+      parts.length > 0
+        ? parts.join(" · ")
+        : failedCount > 0
+          ? `${failedCount} lỗi`
+          : `Jobs (${state.jobs.length})`;
+
+    const children = [];
+    if (totalLive > 0) {
+      children.push(
+        el("span", { className: "anima-spinner", "aria-hidden": "true" }),
+      );
+    }
+    children.push(el("span", { text: label }));
+    if (failedCount > 0) {
+      children.push(
+        el("span", {
+          className: "anima-job-pill-dot is-error",
+          title: `${failedCount} job lỗi`,
+          "aria-label": `${failedCount} job lỗi`,
+        }),
+      );
+    }
+
+    const jobPill = el(
+      "button",
+      {
+        type: "button",
+        className: `anima-job-pill${totalLive > 0 ? " is-active" : ""}${failedCount > 0 ? " has-error" : ""}`,
+        "data-anima-action": "open-jobs",
+        title: "Mở hàng đợi render Anima",
+        onClick: () => openJobDrawer(),
+      },
+      children,
+    );
+    wrap.appendChild(jobPill);
+  }
+}
+
+export function openJobDrawer() {
+  document.querySelector(".anima-job-drawer-backdrop")?.remove();
+
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") close();
+  };
+
+  const close = () => {
+    drawerRefreshFn = null;
+    document.removeEventListener("keydown", onKeyDown);
+    backdrop.remove();
+    syncBodyScrollLock();
+  };
+
+  const body = el("div", { className: "anima-job-drawer-body" });
+  const filterTabs = el("div", { className: "anima-job-filter-tabs" });
+
+  const FILTERS = [
+    { id: "all", label: "Tất cả" },
+    { id: "active", label: "Đang chạy" },
+    { id: "completed", label: "Hoàn tất" },
+    { id: "failed", label: "Lỗi / Hủy" },
+  ];
+
+  const matchFilter = (job, filter) => {
+    if (filter === "active")
+      return job.status === "running" || job.status === "queued";
+    if (filter === "completed") return job.status === "completed";
+    if (filter === "failed")
+      return job.status === "failed" || job.status === "cancelled";
+    return true;
+  };
+
+  const renderDrawerContent = () => {
+    const state = getJobsState();
+    const allJobs = Array.isArray(state.jobs) ? state.jobs : [];
+
+    filterTabs.textContent = "";
+    for (const f of FILTERS) {
+      const count = allJobs.filter((j) => matchFilter(j, f.id)).length;
+      const btn = el("button", {
+        type: "button",
+        className: `anima-btn anima-btn-sm${activeDrawerFilter === f.id ? " is-primary" : ""}`,
+        text: `${f.label} (${count})`,
+        onClick: () => {
+          activeDrawerFilter = f.id;
+          renderDrawerContent();
+        },
+      });
+      filterTabs.appendChild(btn);
+    }
+
+    body.textContent = "";
+    const filtered = allJobs.filter((j) => matchFilter(j, activeDrawerFilter));
+    if (filtered.length === 0) {
+      body.appendChild(
+        el("div", {
+          className: "anima-empty-state",
+          text: "Không có job nào trong mục này.",
+        }),
+      );
+      return;
+    }
+
+    for (const job of filtered) {
+      const status = job.status || "queued";
+      const statusText = JOB_STATUS_LABELS[status] || status;
+      const elapsed = formatElapsed(job);
+      const images = extractJobImages(job);
+      const firstImage = images[0]?.image_url || "";
+      const wfType =
+        job.workflow_type || job.payload?.workflow_type || "anima_t2i";
+
+      const actions = el("div", { className: "anima-job-card-actions" });
+
+      if (status === "running" || status === "queued") {
+        actions.appendChild(
+          el("button", {
+            type: "button",
+            className: "anima-btn anima-btn-sm anima-btn-danger",
+            text: "Hủy",
+            onClick: async () => {
+              try {
+                await cancelJob(job.id);
+                showToast("Đã gửi yêu cầu hủy job", "ok");
+              } catch (err) {
+                showToast(err.message || "Hủy job thất bại", "err");
+              }
+            },
+          }),
+        );
+      }
+
+      if (status === "failed" || status === "cancelled") {
+        actions.appendChild(
+          el("button", {
+            type: "button",
+            className: "anima-btn anima-btn-sm",
+            text: "Thử lại",
+            onClick: async () => {
+              try {
+                await retryJob(job.id, {});
+                showToast("Đã đưa job vào hàng đợi lại", "ok");
+              } catch (err) {
+                showToast(err.message || "Thử lại thất bại", "err");
+              }
+            },
+          }),
+        );
+        actions.appendChild(
+          el("button", {
+            type: "button",
+            className: "anima-btn anima-btn-sm",
+            text: "Thử lại (seed mới)",
+            onClick: async () => {
+              try {
+                await retryJob(job.id, { new_seed: true });
+                showToast("Đã thử lại với seed mới", "ok");
+              } catch (err) {
+                showToast(err.message || "Thử lại thất bại", "err");
+              }
+            },
+          }),
+        );
+      }
+
+      if (status === "completed" && firstImage) {
+        actions.appendChild(
+          el("button", {
+            type: "button",
+            className: "anima-btn anima-btn-sm anima-btn-primary",
+            text: "Xem ảnh",
+            onClick: () => {
+              close();
+              jobCallbacks.onOpenLightbox?.(job, images[0]);
+            },
+          }),
+        );
+      }
+
+      if (job.mes_id !== undefined && job.mes_id !== null) {
+        actions.appendChild(
+          el("button", {
+            type: "button",
+            className: "anima-btn anima-btn-sm",
+            text: "Tới tin nhắn",
+            onClick: () => {
+              close();
+              jobCallbacks.onJumpToMessage?.(Number(job.mes_id));
+            },
+          }),
+        );
+      }
+
+      const card = el("div", { className: `anima-job-card is-${status}` }, [
+        el("div", { className: "anima-job-card-head" }, [
+          makeWfPill(wfType),
+          el("span", {
+            className: "anima-job-card-title",
+            text: `#${job.mes_id ?? "?"} · Scene ${job.scene_index ?? 1}`,
+          }),
+          el("span", {
+            className: `anima-job-status is-${status}`,
+            text: statusText,
+          }),
+          elapsed
+            ? el("span", {
+                className: "anima-job-elapsed",
+                text: elapsed,
+              })
+            : null,
+        ]),
+        job.error
+          ? el("div", {
+              className: "anima-job-error",
+              text: String(job.error),
+            })
+          : null,
+        actions,
+      ]);
+
+      body.appendChild(card);
+    }
+  };
+
+  const backdrop = el(
+    "div",
+    {
+      className: "anima-modal-backdrop anima-job-drawer-backdrop",
+      onClick: (e) => {
+        if (e.target === backdrop) close();
+      },
+    },
+    [
+      el("div", { className: "anima-modal anima-job-drawer" }, [
+        el("div", { className: "anima-modal-header" }, [
+          el("h3", { text: "Hàng đợi Render (Jobs)" }),
+          el("div", { className: "anima-modal-header-actions" }, [
+            el("button", {
+              type: "button",
+              className: "anima-btn anima-btn-sm",
+              text: "Dọn lịch sử",
+              onClick: async () => {
+                try {
+                  await cleanupJobs();
+                  showToast("Đã dọn lịch sử job hoàn tất/lỗi", "ok");
+                } catch (err) {
+                  showToast(err.message || "Dọn lịch sử thất bại", "err");
+                }
+              },
+            }),
+            el("button", {
+              type: "button",
+              className: "anima-btn anima-btn-sm",
+              text: "Đóng",
+              onClick: close,
+            }),
+          ]),
+        ]),
+        filterTabs,
+        body,
+      ]),
+    ],
+  );
+
+  drawerRefreshFn = renderDrawerContent;
+  document.body.appendChild(backdrop);
+  document.addEventListener("keydown", onKeyDown);
+  syncBodyScrollLock();
+  renderDrawerContent();
+  void fetchJobs().catch(() => {});
+}
