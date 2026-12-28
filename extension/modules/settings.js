@@ -704,11 +704,29 @@ export async function mountSettingsPanel() {
       className: "text_pole",
       value: String(defaultsCfg.test_height ?? 320),
     });
+    const arListId = nextFieldId("anima-ar-list");
+    const samplerListId = nextFieldId("anima-sampler-list");
+    const schedulerListId = nextFieldId("anima-scheduler-list");
+
     const defArInput = el("input", {
       type: "text",
       className: "text_pole",
+      list: arListId,
       value: defaultsCfg.aspect_ratio || "2:3 (Portrait)",
     });
+    const arDatalist = el(
+      "datalist",
+      { id: arListId },
+      [
+        "1:1 (Square)",
+        "2:3 (Portrait)",
+        "3:4 (Portrait)",
+        "9:16 (Portrait)",
+        "3:2 (Landscape)",
+        "4:3 (Landscape)",
+        "16:9 (Landscape)",
+      ].map((v) => el("option", { value: v })),
+    );
     const defMpInput = el("input", {
       type: "number",
       className: "text_pole",
@@ -740,13 +758,38 @@ export async function mountSettingsPanel() {
     const defSamplerInput = el("input", {
       type: "text",
       className: "text_pole",
+      list: samplerListId,
       value: defaultsCfg.sampler || "hybrid",
     });
+    const samplerDatalist = el(
+      "datalist",
+      { id: samplerListId },
+      [
+        "hybrid",
+        "workflow_default",
+        "euler",
+        "euler_ancestral",
+        "euler_ancestral_cfg_pp",
+        "res_multistep",
+        "er_sde",
+        "lcm",
+        "dpmpp_2m",
+        "dpmpp_2m_sde",
+      ].map((v) => el("option", { value: v })),
+    );
     const defSchedulerInput = el("input", {
       type: "text",
       className: "text_pole",
+      list: schedulerListId,
       value: defaultsCfg.scheduler || "beta",
     });
+    const schedulerDatalist = el(
+      "datalist",
+      { id: schedulerListId },
+      ["beta", "beta57", "simple", "normal", "karras", "exponential", "sgm_uniform", "workflow_default"].map(
+        (v) => el("option", { value: v }),
+      ),
+    );
 
     // Visual Node Mapper + Raw JSON
     const mapperBox = el("div", { className: "anima-node-mapper" });
@@ -1119,7 +1162,9 @@ export async function mountSettingsPanel() {
               test_megapixels: Math.max(0.1, Number(testMpInput.value) || 0.5),
               steps: Math.max(1, Number(defStepsInput.value) || 30),
               test_steps: Math.max(1, Number(testStepsInput.value) || 12),
-              cfg: Number(defCfgInput.value) || 4.0,
+              cfg: Number.isFinite(Number(defCfgInput.value))
+                ? Number(defCfgInput.value)
+                : 4.0,
               sampler: defSamplerInput.value.trim() || "hybrid",
               scheduler: defSchedulerInput.value.trim() || "beta",
             },
@@ -1259,6 +1304,25 @@ export async function mountSettingsPanel() {
       },
     });
 
+    const whDefaultsRow = el("div", { className: "anima-row-2" }, [
+      makeField("Width", defWidthInput),
+      makeField("Height", defHeightInput),
+      makeField("Test Width", testWidthInput),
+      makeField("Test Height", testHeightInput),
+    ]);
+    const resDefaultsRow = el("div", { className: "anima-row" }, [
+      makeField("Aspect Ratio", defArInput),
+      makeField("Megapixels", defMpInput),
+      makeField("Test MP", testMpInput),
+    ]);
+    const syncDefaultsVisibility = () => {
+      const mode = sizeModeSelect.value;
+      whDefaultsRow.hidden = mode !== "width_height";
+      resDefaultsRow.hidden = mode === "width_height";
+    };
+    sizeModeSelect.addEventListener("change", syncDefaultsVisibility);
+    syncDefaultsVisibility();
+
     renderVisualMapper();
 
     return el("details", { className: "anima-wf-card" }, [
@@ -1310,17 +1374,11 @@ export async function mountSettingsPanel() {
         ]),
         el("hr", { className: "anima-divider" }),
         el("strong", { text: "Defaults" }),
-        el("div", { className: "anima-row-2" }, [
-          makeField("Width", defWidthInput),
-          makeField("Height", defHeightInput),
-          makeField("Test Width", testWidthInput),
-          makeField("Test Height", testHeightInput),
-        ]),
-        el("div", { className: "anima-row" }, [
-          makeField("Aspect Ratio", defArInput),
-          makeField("Megapixels", defMpInput),
-          makeField("Test MP", testMpInput),
-        ]),
+        whDefaultsRow,
+        resDefaultsRow,
+        arDatalist,
+        samplerDatalist,
+        schedulerDatalist,
         el("div", { className: "anima-row-2" }, [
           makeField("Steps", defStepsInput),
           makeField("Test Steps", testStepsInput),

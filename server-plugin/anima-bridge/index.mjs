@@ -885,7 +885,9 @@ export async function init(router) {
       if (items.length === 0) {
         return res.status(400).json({ ok: false, error: "No jobs provided" });
       }
-      const created = activeJobManager.enqueueJobs(items);
+      const created = activeJobManager.enqueueJobs(items, {
+        userImagesRoot: getUserImagesRoot(req),
+      });
       return res.status(202).json({
         ok: true,
         job_ids: created.map((j) => j.id),
@@ -947,7 +949,7 @@ export async function init(router) {
     try {
       const body = await readJsonBody(req);
       const next = activeJobManager.retryJob(req.params.id, {
-        randomize_seed: Boolean(body.randomize_seed),
+        randomize_seed: Boolean(body.randomize_seed || body.new_seed),
       });
       if (!next) {
         return res.status(404).json({ ok: false, error: "Job not found" });

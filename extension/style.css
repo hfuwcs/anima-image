@@ -744,7 +744,10 @@ body.anima-modal-open {
 }
 
 .anima-modal [hidden],
-.anima-lightbox [hidden] {
+.anima-lightbox [hidden],
+.anima-modal-backdrop[hidden],
+.anima-lightbox-backdrop[hidden],
+.anima-job-drawer-backdrop[hidden] {
     display: none !important;
 }
 

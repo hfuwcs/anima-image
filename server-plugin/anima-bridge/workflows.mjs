@@ -485,6 +485,20 @@ export function validateNodeMap(wf, nodeMap, profile = null) {
     }
   }
 
+  // Dangling link detection (catches ComfyUI KeyError before hitting Colab)
+  for (const [nodeId, node] of Object.entries(graph)) {
+    const inputs = node?.inputs;
+    if (!inputs || typeof inputs !== "object") continue;
+    for (const [inputKey, val] of Object.entries(inputs)) {
+      if (isLink(val) && !graph[String(val[0])]) {
+        issues.push({
+          field: `link.${nodeId}.${inputKey}`,
+          message: `Node "${nodeId}" (${node.class_type || "unknown"}) input "${inputKey}" links to missing node "${val[0]}"`,
+        });
+      }
+    }
+  }
+
   return { valid: issues.length === 0, issues };
 }
 

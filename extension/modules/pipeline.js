@@ -165,6 +165,13 @@ export function routeScene(scene, registry, options = {}) {
 
   if (!isRefRoute) {
     const preset = SAMPLER_PRESETS[0];
+    const pinnedStyleTags = Array.from(
+      new Set(
+        resolved
+          .map((x) => String(x.rec?.style_tags || "").trim())
+          .filter(Boolean),
+      ),
+    );
     return {
       scene_index: scene.scene_index || 1,
       workflow_type: wfId,
@@ -181,13 +188,14 @@ export function routeScene(scene, registry, options = {}) {
       snapref_params: null,
       refs: [],
       character_ids: characterIds,
+      pinned_style_tags: pinnedStyleTags,
       worker_payload: {
         workflow: wfId,
+        has_custom_style: pinnedStyleTags.length > 0,
         characters: resolved.map((x) => ({
           display_name: x.raw.display_name || x.rec?.name || "character",
           position_hint: x.raw.position_hint || "center",
           identity_tags: x.rec?.identity_tags || "",
-          style_tags: x.rec?.style_tags || "",
           current_outfit_description: x.raw.current_outfit_description || "",
         })),
         ...baseEnv,
@@ -209,6 +217,16 @@ export function routeScene(scene, registry, options = {}) {
   const maxRefs = Number(chosenWf?.capabilities?.max_refs) || 2;
   const refs = sortedWithRef.slice(0, maxRefs).map((x) => x.ref.filename);
 
+  const pinnedStyleTags = keepStyleInSnapRef
+    ? Array.from(
+        new Set(
+          resolved
+            .map((x) => String(x.rec?.style_tags || "").trim())
+            .filter(Boolean),
+        ),
+      )
+    : [];
+
   const payloadChars = resolved.map((x) => {
     const hasRef = x.ref !== null;
     const outfitMatches = hasRef && Boolean(x.raw.outfit_matches_ref);
@@ -225,9 +243,6 @@ export function routeScene(scene, registry, options = {}) {
     } else if (!outfitMatches) {
       entry.outfit_swap_mode = true;
       entry.current_outfit_description = x.raw.current_outfit_description || "";
-    }
-    if (keepStyleInSnapRef && x.rec?.style_tags) {
-      entry.style_tags = x.rec.style_tags;
     }
     return entry;
   });
@@ -248,11 +263,13 @@ export function routeScene(scene, registry, options = {}) {
     snapref_params: { mode, two_characters: twoChars, fidelity },
     refs,
     character_ids: characterIds,
+    pinned_style_tags: pinnedStyleTags,
     worker_payload: {
       workflow: wfId,
       snapref_mode: mode,
       two_characters: twoChars,
       outfit_swap_mode: !allRefsMatchOutfit,
+      has_custom_style: pinnedStyleTags.length > 0,
       characters: payloadChars,
       ...baseEnv,
     },
@@ -531,6 +548,95 @@ export async function runOrchestrator(mesId, signal) {
   throw new Error(`Orchestrator lỗi JSON/schema sau 2 lần thử: ${lastError}`);
 }
 
+function splitTopLevelTags(text) {
+  const out = [];
+  let buf = "";
+  let depth = 0;
+  let escaped = false;
+  for (const ch of String(text || "")) {
+    if (escaped) {
+      buf += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      buf += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      buf += ch;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth > 0) depth -= 1;
+      buf += ch;
+      continue;
+    }
+    if (ch === "," && depth === 0) {
+      const t = buf.trim();
+      if (t) out.push(t);
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  const tail = buf.trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function extractArtistHandles(styleStrings) {
+  const handles = new Set();
+  for (const s of styleStrings) {
+    for (const m of String(s || "").matchAll(/@([a-zA-Z0-9_.-]+)/g)) {
+      handles.add(m[1].toLowerCase());
+    }
+  }
+  return handles;
+}
+
+export function applyPinnedStyleTags(positive, pinnedStyleTags) {
+  const styles = Array.isArray(pinnedStyleTags)
+    ? pinnedStyleTags.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  const raw = String(positive || "").trim();
+  if (styles.length === 0) return { text: raw, removed: [] };
+
+  const handles = extractArtistHandles(styles);
+  const removed = [];
+  const paragraphs = raw.split(/\r?\n\s*\r?\n/);
+  const tagBlock = paragraphs[0] || "";
+  const restParagraphs = paragraphs.slice(1);
+
+  const keptTags = splitTopLevelTags(tagBlock).filter((tag) => {
+    const plain = tag
+      .replace(/^\(+/, "")
+      .replace(/(?::[\d.]+)?\)+$/, "")
+      .trim()
+      .toLowerCase();
+    // Strip masterpiece when custom style_tags are supplied
+    if (plain === "masterpiece") {
+      removed.push(tag);
+      return false;
+    }
+    // Strip any @artist tags duplicated/mangled by the Worker LLM
+    const artistMatch = tag.match(/@([a-zA-Z0-9_.-]+)/);
+    if (artistMatch && handles.has(artistMatch[1].toLowerCase())) {
+      removed.push(tag);
+      return false;
+    }
+    return true;
+  });
+
+  const mergedFirst = [...styles, ...keptTags].join(", ");
+  const finalText = [mergedFirst, ...restParagraphs]
+    .filter((p) => p !== "")
+    .join("\n\n");
+  return { text: finalText, removed };
+}
+
 export function buildWorkerMessages(routedScene) {
   const settings = getSettings();
   const guideText = String(getGuideText(routedScene.guide_key) || "").trim();
@@ -548,6 +654,17 @@ export function buildWorkerMessages(routedScene) {
   const omitNegative =
     wf?.capabilities?.supports_negative_prompt === false ||
     wf?.prompt?.format === "natural_language";
+  const hasCustomStyle =
+    Array.isArray(routedScene.pinned_style_tags) &&
+    routedScene.pinned_style_tags.length > 0;
+
+  const customStyleRules = hasCustomStyle
+    ? [
+        "CUSTOM STYLE RULE:",
+        "- The host system will inject the user's exact weighted style tags verbatim AFTER your response.",
+        "- Do NOT include `masterpiece` or any `@artist` style tags in POSITIVE.",
+      ]
+    : [];
 
   const formatLines = omitNegative
     ? [
@@ -565,6 +682,7 @@ export function buildWorkerMessages(routedScene) {
     "",
     "---",
     `ACTIVE_CHECKPOINT: ${settings.active_checkpoint}`,
+    ...customStyleRules,
     ...formatLines,
   ].join("\n");
 
@@ -592,7 +710,17 @@ export async function runWorkerForScene(routedScene, signal) {
       `Worker lỗi định dạng đầu ra (Scene ${routedScene.scene_index}): ${parsed.error}`,
     );
   }
-  return { ...parsed, raw };
+  const styled = applyPinnedStyleTags(
+    parsed.positive,
+    routedScene.pinned_style_tags,
+  );
+  return {
+    ...parsed,
+    positive: styled.text,
+    stripped_style_conflicts: styled.removed,
+    injected_style_tags: routedScene.pinned_style_tags || [],
+    raw,
+  };
 }
 
 export async function runFullPipeline(mesId, { signal, onProgress } = {}) {

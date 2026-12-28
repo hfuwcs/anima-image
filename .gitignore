@@ -3,5 +3,6 @@ data/
 **/data/
 credentials.json
 character.json
+prompts/
 *.log
 .DS_Store

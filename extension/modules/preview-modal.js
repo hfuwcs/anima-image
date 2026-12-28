@@ -354,20 +354,6 @@ function collectChatImages() {
   return results;
 }
 
-function syncVisibleOverlayLock() {
-  const overlays = document.querySelectorAll(
-    ".anima-modal-backdrop, .anima-lightbox-backdrop",
-  );
-  let anyVisible = false;
-  for (const node of overlays) {
-    if (!node.hidden) {
-      anyVisible = true;
-      break;
-    }
-  }
-  document.body.classList.toggle("anima-modal-open", anyVisible);
-}
-
 export function openPreviewModal(mesId, _mesEl, options = {}) {
   const ctx = getCtx();
   const msg = ctx?.chat?.[mesId];
@@ -378,6 +364,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
 
   document.querySelector(".anima-modal-backdrop")?.remove();
   setMinimizedModal(null);
+  renderJobPill();
 
   const previewSnippet = String(msg.mes || "")
     .replace(/\s+/g, " ")
@@ -520,7 +507,6 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     if (!busy || activeMode !== "llm") return;
     isMinimized = true;
     backdrop.hidden = true;
-    syncVisibleOverlayLock();
     setMinimizedModal({
       mesId,
       label: statusLine.textContent || "AI Pipeline đang chạy...",
@@ -528,6 +514,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       restore: restoreModal,
     });
     renderJobPill();
+    syncBodyScrollLock();
   };
 
   minimizeBtn.addEventListener("click", minimizeModal);

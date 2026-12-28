@@ -271,7 +271,7 @@ export function createJobManager({
 
   async function executeJob(job) {
     const cfg = loadConfig();
-    const imagesRoot = getUserImagesRoot(null);
+    const imagesRoot = job.user_images_root || getUserImagesRoot(null);
     let target = "";
     try {
       target = normalizeUrl(cfg.target_url);
@@ -607,7 +607,7 @@ export function createJobManager({
     }
   }
 
-  function enqueueJobs(rawItems) {
+  function enqueueJobs(rawItems, opts = {}) {
     const items = Array.isArray(rawItems) ? rawItems : [rawItems];
     const created = [];
     for (const item of items) {
@@ -631,6 +631,7 @@ export function createJobManager({
         finished_at: null,
         elapsed_ms: 0,
         attached: false,
+        user_images_root: opts.userImagesRoot || item.user_images_root || null,
         payload: { ...item },
         result: null,
         error: null,
@@ -657,7 +658,12 @@ export function createJobManager({
     if (filters.status) {
       out = out.filter((j) => j.status === String(filters.status));
     }
-    if (filters.unattached === true || filters.unattached === "true") {
+    if (
+      filters.unattached === true ||
+      filters.unattached === "true" ||
+      filters.unattached === "1" ||
+      filters.unattached === 1
+    ) {
       out = out.filter((j) => j.status === "completed" && !j.attached);
     }
     const active_count = jobs.filter((j) => isActiveStatus(j.status)).length;
@@ -704,15 +710,18 @@ export function createJobManager({
     if (randomize_seed) {
       payload.seed = -1;
     }
-    const [next] = enqueueJobs([
-      {
-        ...payload,
-        chat_id: orig.chat_id,
-        mes_id: orig.mes_id,
-        scene_index: orig.scene_index,
-        workflow_type: orig.workflow_type,
-      },
-    ]);
+    const [next] = enqueueJobs(
+      [
+        {
+          ...payload,
+          chat_id: orig.chat_id,
+          mes_id: orig.mes_id,
+          scene_index: orig.scene_index,
+          workflow_type: orig.workflow_type,
+        },
+      ],
+      { userImagesRoot: orig.user_images_root || null },
+    );
     return next;
   }
 

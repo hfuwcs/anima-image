@@ -30,11 +30,84 @@ let drawerRefreshFn = null;
 
 const JOB_STATUS_LABELS = {
   queued: "Đang chờ",
+  uploading_refs: "Đang tải ref",
+  submitted: "Đã gửi",
   running: "Đang chạy",
+  downloading: "Đang lưu ảnh",
   completed: "Hoàn tất",
   failed: "Lỗi",
   cancelled: "Đã hủy",
+  interrupted: "Gián đoạn",
 };
+
+const ACTIVE_STATUSES = new Set([
+  "queued",
+  "uploading_refs",
+  "submitted",
+  "running",
+  "downloading",
+]);
+const FAILED_STATUSES = new Set(["failed", "cancelled", "interrupted"]);
+
+function isJobAttached(job) {
+  return Boolean(job?.attached || job?.attached_ack);
+}
+
+function buildAttachedItem(job, img) {
+  const payload = job?.payload || {};
+  const result = job?.result || {};
+  const nodeId = img?.output_node_id || "";
+  const createdRaw = job?.finished_at || result.created_at;
+  const createdAt =
+    typeof createdRaw === "string" && createdRaw
+      ? createdRaw
+      : new Date().toISOString();
+
+  return {
+    item_id: `${job.id}${nodeId ? `_${nodeId}` : ""}`,
+    job_id: job.id,
+    output_node_id: nodeId,
+    output_label: img?.output_label || img?.label || "",
+    image_url: img?.image_url || "",
+    filename: img?.filename || "",
+    created_at: createdAt,
+    workflow_type:
+      img?.workflow_type ||
+      job?.workflow_type ||
+      result.workflow_type ||
+      payload.workflow_type ||
+      "anima_t2i",
+    scene_index: job?.scene_index ?? payload.scene_index ?? 1,
+    characters: Array.isArray(payload.character_ids)
+      ? [...payload.character_ids]
+      : [],
+    refs_used: Array.isArray(result.refs_used)
+      ? [...result.refs_used]
+      : Array.isArray(payload.refs)
+        ? [...payload.refs]
+        : [],
+    snapref_params: result.snapref_params ?? payload.snapref_params ?? null,
+    extra_params: result.extra_params ?? payload.extra_params ?? {},
+    init_image: result.init_image ?? payload.init_image ?? "",
+    width: img?.width ?? result.width ?? payload.width ?? null,
+    height: img?.height ?? result.height ?? payload.height ?? null,
+    steps: result.steps ?? payload.steps ?? null,
+    cfg: result.cfg ?? payload.cfg ?? null,
+    sampler: result.sampler || payload.sampler || "",
+    scheduler: result.scheduler || payload.scheduler || "",
+    seed: img?.seed ?? result.seed ?? payload.seed ?? -1,
+    positive_prompt:
+      img?.positive_prompt ||
+      result.positive_prompt ||
+      payload.positive_prompt ||
+      "",
+    negative_prompt:
+      img?.negative_prompt ||
+      result.negative_prompt ||
+      payload.negative_prompt ||
+      "",
+  };
+}
 
 export function configureJobCallbacks({
   onMessageUpdated,
@@ -116,7 +189,7 @@ export async function fetchJobs(params = {}) {
     (j) =>
       j &&
       j.status === "completed" &&
-      !j.attached_ack &&
+      !isJobAttached(j) &&
       String(j.chat_id || "") === chatId,
   );
   if (hasUnattachedForChat) {
@@ -185,7 +258,7 @@ export async function syncUnattachedJobsForCurrentChat() {
         `/jobs${buildJobsQuery({
           chat_id: chatId,
           status: "completed",
-          unattached: 1,
+          unattached: "true",
         })}`,
       );
       jobs = Array.isArray(data?.jobs) ? data.jobs : [];
@@ -194,13 +267,13 @@ export async function syncUnattachedJobsForCurrentChat() {
         (j) =>
           j &&
           j.status === "completed" &&
-          !j.attached_ack &&
+          !isJobAttached(j) &&
           String(j.chat_id || "") === chatId,
       );
     }
 
     for (const job of jobs) {
-      if (!job || job.status !== "completed" || job.attached_ack) continue;
+      if (!job || job.status !== "completed" || isJobAttached(job)) continue;
       if (job.chat_id && String(job.chat_id) !== chatId) continue;
 
       const mesId = Number(job.mes_id);
@@ -223,44 +296,7 @@ export async function syncUnattachedJobsForCurrentChat() {
         );
         if (alreadyExists) continue;
 
-        const payload = job.payload || {};
-        store.items.push({
-          id: `${job.id}${nodeId ? `_${nodeId}` : ""}`,
-          job_id: job.id,
-          output_node_id: nodeId,
-          output_label: img.output_label || img.label || "",
-          image_url: img.image_url,
-          filename: img.filename || "",
-          workflow_type:
-            img.workflow_type ||
-            job.workflow_type ||
-            payload.workflow_type ||
-            "anima_t2i",
-          scene_index: job.scene_index ?? payload.scene_index ?? 1,
-          positive_prompt:
-            img.positive_prompt ||
-            job.result?.positive_prompt ||
-            payload.positive_prompt ||
-            "",
-          negative_prompt:
-            img.negative_prompt ||
-            job.result?.negative_prompt ||
-            payload.negative_prompt ||
-            "",
-          seed: img.seed ?? job.result?.seed ?? payload.seed ?? -1,
-          width: img.width ?? job.result?.width ?? payload.width ?? null,
-          height: img.height ?? job.result?.height ?? payload.height ?? null,
-          steps: payload.steps ?? null,
-          cfg: payload.cfg ?? null,
-          sampler: payload.sampler || "",
-          scheduler: payload.scheduler || "",
-          checkpoint: payload.checkpoint || "",
-          refs: Array.isArray(payload.refs) ? payload.refs : [],
-          mode: payload.mode || "",
-          two_characters: Boolean(payload.two_characters),
-          fidelity: payload.fidelity ?? null,
-          created_at: job.finished_at || job.completed_at || Date.now(),
-        });
+        store.items.push(buildAttachedItem(job, img));
         addedCount++;
       }
 
@@ -280,7 +316,7 @@ export async function syncUnattachedJobsForCurrentChat() {
         await apiFetch(`/jobs/${encodeURIComponent(job.id)}/ack`, {
           method: "POST",
         });
-        job.attached_ack = true;
+        job.attached = true;
       } catch {
         // Non-fatal: will retry ack on next sync
       }
@@ -377,8 +413,8 @@ export function initJobSync() {
 export function renderJobPill() {
   const state = getJobsState();
   const minimized = getMinimizedModal();
-  const failedCount = (state.jobs || []).filter(
-    (j) => j?.status === "failed",
+  const failedCount = (state.jobs || []).filter((j) =>
+    FAILED_STATUSES.has(j?.status),
   ).length;
   const activeCount = state.active_count || 0;
   const queuedCount = state.queued_count || 0;
@@ -394,7 +430,6 @@ export function renderJobPill() {
   if (!wrap) {
     wrap = el("div", {
       className: "anima-job-pill-wrap",
-      style: "bottom: calc(16px + env(safe-area-inset-bottom, 0px))",
     });
     document.body.appendChild(wrap);
   }
@@ -408,7 +443,7 @@ export function renderJobPill() {
         className: "anima-job-pill is-minimized",
         title: minimized.label || "Mở lại AI Pipeline",
         onClick: () => {
-          minimized.onRestore?.();
+          (minimized.onRestore || minimized.restore)?.();
         },
       },
       [
@@ -456,7 +491,6 @@ export function renderJobPill() {
         className: `anima-job-pill${totalLive > 0 ? " is-active" : ""}${failedCount > 0 ? " has-error" : ""}`,
         "data-anima-action": "open-jobs",
         title: "Mở hàng đợi render Anima",
-        onClick: () => openJobDrawer(),
       },
       children,
     );
@@ -489,11 +523,9 @@ export function openJobDrawer() {
   ];
 
   const matchFilter = (job, filter) => {
-    if (filter === "active")
-      return job.status === "running" || job.status === "queued";
+    if (filter === "active") return ACTIVE_STATUSES.has(job.status);
     if (filter === "completed") return job.status === "completed";
-    if (filter === "failed")
-      return job.status === "failed" || job.status === "cancelled";
+    if (filter === "failed") return FAILED_STATUSES.has(job.status);
     return true;
   };
 
@@ -506,7 +538,7 @@ export function openJobDrawer() {
       const count = allJobs.filter((j) => matchFilter(j, f.id)).length;
       const btn = el("button", {
         type: "button",
-        className: `anima-btn anima-btn-sm${activeDrawerFilter === f.id ? " is-primary" : ""}`,
+        className: `anima-mini-btn${activeDrawerFilter === f.id ? " is-active" : ""}`,
         text: `${f.label} (${count})`,
         onClick: () => {
           activeDrawerFilter = f.id;
@@ -521,7 +553,7 @@ export function openJobDrawer() {
     if (filtered.length === 0) {
       body.appendChild(
         el("div", {
-          className: "anima-empty-state",
+          className: "anima-muted",
           text: "Không có job nào trong mục này.",
         }),
       );
@@ -539,11 +571,11 @@ export function openJobDrawer() {
 
       const actions = el("div", { className: "anima-job-card-actions" });
 
-      if (status === "running" || status === "queued") {
+      if (ACTIVE_STATUSES.has(status)) {
         actions.appendChild(
           el("button", {
             type: "button",
-            className: "anima-btn anima-btn-sm anima-btn-danger",
+            className: "anima-mini-btn anima-danger",
             text: "Hủy",
             onClick: async () => {
               try {
@@ -557,11 +589,11 @@ export function openJobDrawer() {
         );
       }
 
-      if (status === "failed" || status === "cancelled") {
+      if (FAILED_STATUSES.has(status)) {
         actions.appendChild(
           el("button", {
             type: "button",
-            className: "anima-btn anima-btn-sm",
+            className: "anima-mini-btn",
             text: "Thử lại",
             onClick: async () => {
               try {
@@ -576,11 +608,11 @@ export function openJobDrawer() {
         actions.appendChild(
           el("button", {
             type: "button",
-            className: "anima-btn anima-btn-sm",
+            className: "anima-mini-btn",
             text: "Thử lại (seed mới)",
             onClick: async () => {
               try {
-                await retryJob(job.id, { new_seed: true });
+                await retryJob(job.id, { randomize_seed: true });
                 showToast("Đã thử lại với seed mới", "ok");
               } catch (err) {
                 showToast(err.message || "Thử lại thất bại", "err");
@@ -594,11 +626,21 @@ export function openJobDrawer() {
         actions.appendChild(
           el("button", {
             type: "button",
-            className: "anima-btn anima-btn-sm anima-btn-primary",
+            className: "anima-mini-btn anima-primary",
             text: "Xem ảnh",
             onClick: () => {
               close();
-              jobCallbacks.onOpenLightbox?.(job, images[0]);
+              const mesId = Number(job.mes_id);
+              const navList = images.map((img) => ({
+                item: buildAttachedItem(job, img),
+                mesId: Number.isInteger(mesId) ? mesId : null,
+              }));
+              jobCallbacks.onOpenLightbox?.(
+                navList[0].item,
+                Number.isInteger(mesId) ? mesId : null,
+                navList,
+                0,
+              );
             },
           }),
         );
@@ -608,7 +650,7 @@ export function openJobDrawer() {
         actions.appendChild(
           el("button", {
             type: "button",
-            className: "anima-btn anima-btn-sm",
+            className: "anima-mini-btn",
             text: "Tới tin nhắn",
             onClick: () => {
               close();
@@ -664,7 +706,7 @@ export function openJobDrawer() {
           el("div", { className: "anima-modal-header-actions" }, [
             el("button", {
               type: "button",
-              className: "anima-btn anima-btn-sm",
+              className: "anima-mini-btn",
               text: "Dọn lịch sử",
               onClick: async () => {
                 try {
@@ -677,7 +719,7 @@ export function openJobDrawer() {
             }),
             el("button", {
               type: "button",
-              className: "anima-btn anima-btn-sm",
+              className: "anima-mini-btn",
               text: "Đóng",
               onClick: close,
             }),

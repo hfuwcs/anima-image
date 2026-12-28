@@ -146,7 +146,9 @@ export async function copyToClipboard(text, okMessage = "Đã copy!") {
 
 export function syncBodyScrollLock() {
   const hasOverlay = Boolean(
-    document.querySelector(".anima-modal-backdrop, .anima-lightbox-backdrop"),
+    document.querySelector(
+      ".anima-modal-backdrop:not([hidden]), .anima-lightbox-backdrop:not([hidden]), .anima-job-drawer-backdrop:not([hidden])",
+    ),
   );
   document.body.classList.toggle("anima-modal-open", hasOverlay);
 }
