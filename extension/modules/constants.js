@@ -105,8 +105,8 @@ export const BUILTIN_WORKFLOW_FALLBACKS = [
     },
     routing: {
       auto_route: true,
-      condition: "fallback",
-      priority: 0,
+      rule: "fallback",
+      priority: 10,
     },
     output_nodes: [],
     extra_params: [],
@@ -151,8 +151,8 @@ export const BUILTIN_WORKFLOW_FALLBACKS = [
     },
     routing: {
       auto_route: true,
-      condition: "has_ref_max_2_chars",
-      priority: 100,
+      rule: "has_ref_max_2_chars",
+      priority: 20,
     },
     output_nodes: [],
     extra_params: [],

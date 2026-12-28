@@ -105,18 +105,21 @@ function selectAutoRouteWorkflow(hasRefMax2Chars) {
     );
 
   for (const wf of candidates) {
-    const cond = wf.routing?.condition || "fallback";
-    if (cond === "has_ref_max_2_chars" && hasRefMax2Chars) {
+    const rule = wf.routing?.rule || wf.routing?.condition || "fallback";
+    if (rule === "has_ref_max_2_chars" && hasRefMax2Chars) {
       return wf;
     }
   }
   for (const wf of candidates) {
-    const cond = wf.routing?.condition || "fallback";
-    if (cond === "fallback") {
+    const rule = wf.routing?.rule || wf.routing?.condition || "fallback";
+    if (rule === "fallback") {
       return wf;
     }
   }
-  return candidates[0] || getWorkflowById("anima_t2i");
+  return (
+    candidates.find((w) => !w.capabilities?.supports_refs) ||
+    getWorkflowById("anima_t2i")
+  );
 }
 
 export function routeScene(scene, registry, options = {}) {
