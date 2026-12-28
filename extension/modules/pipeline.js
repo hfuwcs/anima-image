@@ -430,11 +430,17 @@ export async function callProfileLLM(
   return text;
 }
 
-export function buildOrchestratorMessages(mesId) {
+export function buildOrchestratorMessages(mesId, options = {}) {
   const ctx = getCtx();
   const settings = getSettings();
   const targetMsg = ctx?.chat?.[mesId];
   if (!targetMsg) throw new Error(`Không tìm thấy tin nhắn #${mesId}.`);
+
+  const rawNote =
+    options?.orchestratorNote !== undefined
+      ? options.orchestratorNote
+      : settings.orchestrator_custom_note;
+  const directorNote = String(rawNote || "").trim();
 
   const winSize = Math.max(0, Number(settings.context_window_messages) || 0);
   const recent = [];
@@ -472,6 +478,11 @@ export function buildOrchestratorMessages(mesId) {
     "5. Set outfit_matches_ref=true ONLY if current_outfit_description matches that ref's wearing_note; otherwise false.",
     '6. Use position_hint ("left"|"center"|"right"|"background") so 2-character scenes have clear left/right staging.',
     "7. Output STRICT JSON ONLY matching the schema below (no prose outside JSON).",
+    ...(directorNote
+      ? [
+          "8. user_director_note contains an OOC / visual instruction from the user meant ONLY for you as Scene Director. Prioritize and faithfully reflect every detail it requests (props, colors, outfits, poses, framing, character focus) inside the appropriate schema fields (action_and_pose, current_outfit_description, environment_3_layers, lighting_and_mood, camera_framing), while still outputting STRICT JSON ONLY.",
+        ]
+      : []),
     "Schema:",
     JSON.stringify({
       scenes: [
@@ -509,6 +520,7 @@ export function buildOrchestratorMessages(mesId) {
     character_index: characterIndex,
     recent_context: recent,
     target_message: `[${targetSpeaker}]: ${String(targetMsg.mes || "").trim()}`,
+    ...(directorNote ? { user_director_note: directorNote } : {}),
   };
 
   return [
@@ -517,11 +529,11 @@ export function buildOrchestratorMessages(mesId) {
   ];
 }
 
-export async function runOrchestrator(mesId, signal) {
+export async function runOrchestrator(mesId, signal, options = {}) {
   const settings = getSettings();
   const profileId = settings.orchestrator_profile_id;
   const registry = settings.characters || [];
-  const baseMessages = buildOrchestratorMessages(mesId);
+  const baseMessages = buildOrchestratorMessages(mesId, options);
 
   let lastError = "";
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -723,10 +735,13 @@ export async function runWorkerForScene(routedScene, signal) {
   };
 }
 
-export async function runFullPipeline(mesId, { signal, onProgress } = {}) {
+export async function runFullPipeline(
+  mesId,
+  { signal, onProgress, orchestratorNote } = {},
+) {
   const settings = getSettings();
   onProgress?.("Tầng 1: Đang gọi Orchestrator phân tích cảnh & trang phục...");
-  const orch = await runOrchestrator(mesId, signal);
+  const orch = await runOrchestrator(mesId, signal, { orchestratorNote });
 
   const results = [];
   const total = orch.parsed.scenes.length;

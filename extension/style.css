@@ -1841,6 +1841,67 @@ body.anima-modal-open {
     line-height: 1.4;
 }
 
+.anima-ooc-box {
+    border: 1px solid var(--anima-border);
+    border-radius: var(--anima-radius-md);
+    background: rgba(56, 189, 248, 0.04);
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.anima-ooc-box[open] {
+    border-color: rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.07);
+}
+
+.anima-ooc-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 0.84em;
+    font-weight: 600;
+    transition: background var(--anima-transition);
+}
+
+.anima-ooc-summary::-webkit-details-marker {
+    display: none;
+}
+
+.anima-ooc-summary:hover {
+    background: var(--anima-surface-hover);
+}
+
+.anima-ooc-title {
+    color: #bae6fd;
+}
+
+.anima-ooc-body {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 8px 10px 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.anima-ooc-textarea {
+    width: 100%;
+    resize: vertical;
+    min-height: 54px;
+}
+
+.anima-ooc-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
 .anima-mode-toggle {
     display: inline-flex;
     align-items: center;

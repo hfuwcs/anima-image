@@ -414,6 +414,91 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
   let isMinimized = false;
   let activeAbort = null;
   let activeMode = ""; // "llm" | "gen"
+  let orchNote = String(getSettings().orchestrator_custom_note || "");
+
+  const orchNoteBadge = el("span", { className: "anima-accordion-badge" });
+  const orchNoteArea = el("textarea", {
+    className: "text_pole anima-ooc-textarea",
+    rows: "2",
+    placeholder:
+      "VD: [OOC: Model tạo ảnh hãy mô tả chính xác về chiếc túi màu đen]",
+  });
+  orchNoteArea.value = orchNote;
+
+  const syncOrchNoteUi = () => {
+    const trimmed = orchNote.trim();
+    if (trimmed) {
+      orchNoteBadge.textContent = `Đang bật (${trimmed.length} ký tự)`;
+      orchNoteBadge.className = "anima-accordion-badge is-ok";
+    } else {
+      orchNoteBadge.textContent = "Trống · Tùy chọn";
+      orchNoteBadge.className = "anima-accordion-badge";
+    }
+  };
+  syncOrchNoteUi();
+
+  orchNoteArea.addEventListener("input", () => {
+    orchNote = orchNoteArea.value;
+    syncOrchNoteUi();
+  });
+
+  const orchSaveDefaultBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "Lưu mặc định",
+    title: "Lưu làm lời nhắc mặc định cho các lần Run AI sau",
+    onClick: () => {
+      const s = getSettings();
+      s.orchestrator_custom_note = orchNoteArea.value.trim();
+      orchNote = s.orchestrator_custom_note;
+      orchNoteArea.value = orchNote;
+      saveSettings();
+      syncOrchNoteUi();
+      showToast("Đã lưu lời nhắc mặc định cho Điều phối.", "ok");
+    },
+  });
+
+  const orchClearBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "Xóa",
+    title: "Xóa lời nhắc trong phiên này",
+    onClick: () => {
+      orchNote = "";
+      orchNoteArea.value = "";
+      syncOrchNoteUi();
+    },
+  });
+
+  const orchNoteBox = el(
+    "details",
+    {
+      className: "anima-ooc-box",
+      open: Boolean(orchNote.trim()),
+    },
+    [
+      el("summary", { className: "anima-ooc-summary" }, [
+        el("span", {
+          className: "anima-ooc-title",
+          text: "Lời nhắc kèm Điều phối (OOC)",
+        }),
+        orchNoteBadge,
+      ]),
+      el("div", { className: "anima-ooc-body" }, [
+        orchNoteArea,
+        el("div", { className: "anima-ooc-footer" }, [
+          el("span", {
+            className: "anima-muted",
+            text: "Chỉ gửi cho Model Điều phối (Tầng 1) khi bấm Run AI.",
+          }),
+          el("div", { className: "anima-bar-actions" }, [
+            orchSaveDefaultBtn,
+            orchClearBtn,
+          ]),
+        ]),
+      ]),
+    ],
+  );
 
   const tabBar = el("div", { className: "anima-tabs" });
   const formHost = el("div", { className: "anima-scene-form" });
@@ -531,6 +616,9 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     stopBtn.disabled = !nextBusy;
     minimizeBtn.hidden = !(nextBusy && mode === "llm");
     progressTrack.hidden = !nextBusy;
+    orchNoteArea.disabled = nextBusy;
+    orchSaveDefaultBtn.disabled = nextBusy;
+    orchClearBtn.disabled = nextBusy;
     const rerunEl = formHost.querySelector(".anima-rerun-btn");
     if (rerunEl) rerunEl.disabled = nextBusy;
     if (statusText) {
@@ -1536,6 +1624,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     try {
       const out = await runFullPipeline(mesId, {
         signal: activeAbort.signal,
+        orchestratorNote: orchNote,
         onProgress: (msgText) => {
           statusLine.textContent = msgText;
           if (isMinimized) {
@@ -1674,6 +1763,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           className: "anima-snippet",
           text: previewSnippet || "(Tin nhắn rỗng)",
         }),
+        orchNoteBox,
         tabBar,
         formHost,
         progressTrack,

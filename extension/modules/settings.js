@@ -1534,6 +1534,18 @@ export async function mountSettingsPanel() {
     },
   });
 
+  const orchNoteInput = el("textarea", {
+    className: "text_pole",
+    rows: "2",
+    placeholder:
+      "VD: [OOC: Model tạo ảnh hãy mô tả chính xác về chiếc túi màu đen]",
+    onChange: () => {
+      settings.orchestrator_custom_note = orchNoteInput.value.trim();
+      saveSettings();
+    },
+  });
+  orchNoteInput.value = settings.orchestrator_custom_note || "";
+
   const makeGuideControl = (labelText, settingKey) => {
     const info = el("span", {
       className: "anima-muted",
@@ -1708,6 +1720,7 @@ export async function mountSettingsPanel() {
           custom_guides: deepClone(settings.custom_guides || {}),
           t2i_guide_text: settings.t2i_guide_text || "",
           snapref_guide_text: settings.snapref_guide_text || "",
+          orchestrator_custom_note: settings.orchestrator_custom_note || "",
           default_negative_prompt: settings.default_negative_prompt || "",
           active_checkpoint: settings.active_checkpoint || "",
           workflows: wfProfiles,
@@ -1752,6 +1765,7 @@ export async function mountSettingsPanel() {
           "custom_guides",
           "t2i_guide_text",
           "snapref_guide_text",
+          "orchestrator_custom_note",
           "default_negative_prompt",
           "active_checkpoint",
           "workflows",
@@ -1795,6 +1809,10 @@ export async function mountSettingsPanel() {
         }
         if (typeof data.snapref_guide_text === "string") {
           settings.snapref_guide_text = data.snapref_guide_text;
+        }
+        if (typeof data.orchestrator_custom_note === "string") {
+          settings.orchestrator_custom_note = data.orchestrator_custom_note;
+          orchNoteInput.value = data.orchestrator_custom_note;
         }
         if (typeof data.default_negative_prompt === "string") {
           settings.default_negative_prompt = data.default_negative_prompt;
@@ -1887,6 +1905,11 @@ export async function mountSettingsPanel() {
     makeField("Orchestrator Profile (Tầng 1)", orchSelect),
     makeField("Worker Profile (Tầng 3)", workerSelect),
     makeField("Context Window (số tin liền trước)", ctxWindowInput),
+    makeField("Lời nhắc mặc định cho Điều phối (OOC)", orchNoteInput),
+    el("div", {
+      className: "anima-muted",
+      text: "Tự động điền sẵn vào ô Lời nhắc kèm Điều phối trong Preview Modal (chỉ gửi cho Orchestrator Tầng 1).",
+    }),
     makeGuideControl("T2I Guide (anima-t2i-en.txt)", "t2i_guide_text"),
     makeGuideControl(
       "SnapRef Guide (anima-snapref-en.txt)",

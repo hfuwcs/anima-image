@@ -70,6 +70,8 @@ export function getSettings() {
   }
   if (typeof s.t2i_guide_text !== "string") s.t2i_guide_text = "";
   if (typeof s.snapref_guide_text !== "string") s.snapref_guide_text = "";
+  if (typeof s.orchestrator_custom_note !== "string")
+    s.orchestrator_custom_note = "";
   if (
     !s.custom_guides ||
     typeof s.custom_guides !== "object" ||
