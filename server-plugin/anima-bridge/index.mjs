@@ -1,6 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import {
+  createWorkflowStore,
+  applyNodeMap,
+  validateNodeMap,
+  suggestNodeMap,
+  summarizeWorkflow,
+} from "./workflows.mjs";
+import { createJobManager } from "./jobs.mjs";
 
 export const info = {
   id: "anima-bridge",
@@ -12,268 +20,7 @@ const DATA_DIR = path.resolve(process.cwd(), "plugins", "anima-bridge", "data");
 const CREDENTIALS_FILE = path.join(DATA_DIR, "credentials.json");
 const REFS_DIR = path.join(DATA_DIR, "refs");
 const WORKFLOWS_DIR = path.join(DATA_DIR, "workflows");
-const ALLOWED_WORKFLOWS = ["anima_t2i", "anima_snapref_v3"];
 
-function getWorkflowPaths(workflowType) {
-  if (!ALLOWED_WORKFLOWS.includes(workflowType)) return null;
-  return {
-    json: path.join(WORKFLOWS_DIR, `${workflowType}.json`),
-    map: path.join(WORKFLOWS_DIR, `${workflowType}.map.json`),
-  };
-}
-
-function loadWorkflowBundle(workflowType) {
-  const paths = getWorkflowPaths(workflowType);
-  if (!paths || !fs.existsSync(paths.json)) return null;
-  const workflow = JSON.parse(fs.readFileSync(paths.json, "utf8"));
-  const node_map = fs.existsSync(paths.map)
-    ? JSON.parse(fs.readFileSync(paths.map, "utf8"))
-    : suggestNodeMap(workflow, workflowType);
-  const stat = fs.statSync(paths.json);
-  return { workflow, node_map, updated_at: stat.mtime.toISOString() };
-}
-
-function saveWorkflowFile(workflowType, workflowJson) {
-  const paths = getWorkflowPaths(workflowType);
-  if (!paths) throw new Error("workflow_type không hợp lệ");
-  fs.mkdirSync(WORKFLOWS_DIR, { recursive: true });
-  fs.writeFileSync(paths.json, JSON.stringify(workflowJson, null, 2));
-}
-
-function saveNodeMapFile(workflowType, nodeMap) {
-  const paths = getWorkflowPaths(workflowType);
-  if (!paths) throw new Error("workflow_type không hợp lệ");
-  fs.mkdirSync(WORKFLOWS_DIR, { recursive: true });
-  fs.writeFileSync(paths.map, JSON.stringify(nodeMap, null, 2));
-}
-
-function sanitizeApiWorkflow(wf) {
-  const cleaned = {};
-  const removed = [];
-  for (const [id, node] of Object.entries(wf || {})) {
-    if (!node || typeof node !== "object" || Array.isArray(node)) {
-      removed.push({ id, reason: "invalid_object" });
-      continue;
-    }
-    if (typeof node.class_type !== "string" || !node.class_type.trim()) {
-      removed.push({
-        id,
-        title: node._meta?.title || "",
-        reason: "missing_class_type",
-      });
-      continue;
-    }
-    cleaned[id] = node;
-  }
-  return { cleaned, removed };
-}
-function summarizeWorkflow(wf) {
-  const out = {};
-  for (const [id, node] of Object.entries(wf || {})) {
-    if (!node || typeof node !== "object") continue;
-    out[id] = {
-      class_type: node.class_type || "unknown",
-      input_keys: Object.keys(node.inputs || {}),
-    };
-  }
-  return out;
-}
-
-function suggestNodeMap(wf, workflowType) {
-  const map = {
-    positive_prompt: { node_id: "", input_key: "text" },
-    negative_prompt: { node_id: "", input_key: "text" },
-    seed: { node_id: "", input_key: "noise_seed" },
-    steps: { node_id: "", input_key: "steps" },
-    cfg: { node_id: "", input_key: "cfg" },
-    sampler_name: { node_id: "", input_key: "sampler_name" },
-    scheduler: { node_id: "", input_key: "scheduler" },
-    split_step: { node_id: "", input_key: "step" },
-    width: { node_id: "", input_key: "width" },
-    height: { node_id: "", input_key: "height" },
-    checkpoint_name: { node_id: "", input_key: "unet_name" },
-    output_node_id: "",
-  };
-  if (workflowType === "anima_snapref_v3") {
-    map.snapref_mode = { node_id: "", input_key: "" };
-    map.snapref_two_char = { node_id: "", input_key: "" };
-    map.snapref_fidelity = { node_id: "", input_key: "" };
-    map.ref_image_1 = { node_id: "", input_key: "" };
-    map.ref_image_2 = { node_id: "", input_key: "" };
-  }
-
-  const entries = Object.entries(wf || {});
-  for (const [id, node] of entries) {
-    const type = node?.class_type;
-    const inp = node?.inputs || {};
-
-    if (
-      !map.checkpoint_name.node_id &&
-      type === "UNETLoader" &&
-      "unet_name" in inp
-    ) {
-      map.checkpoint_name = { node_id: id, input_key: "unet_name" };
-    } else if (
-      !map.checkpoint_name.node_id &&
-      type === "CheckpointLoaderSimple" &&
-      "ckpt_name" in inp
-    ) {
-      map.checkpoint_name = { node_id: id, input_key: "ckpt_name" };
-    }
-
-    if (!map.seed.node_id && type === "RandomNoise" && "noise_seed" in inp) {
-      map.seed = { node_id: id, input_key: "noise_seed" };
-    } else if (!map.seed.node_id && type === "KSampler" && "seed" in inp) {
-      map.seed = { node_id: id, input_key: "seed" };
-    }
-
-    if (!map.cfg.node_id && type === "CFGGuider" && "cfg" in inp) {
-      map.cfg = { node_id: id, input_key: "cfg" };
-      if (Array.isArray(inp.positive) && !map.positive_prompt.node_id) {
-        map.positive_prompt = {
-          node_id: String(inp.positive[0]),
-          input_key: "text",
-        };
-      }
-      if (Array.isArray(inp.negative) && !map.negative_prompt.node_id) {
-        map.negative_prompt = {
-          node_id: String(inp.negative[0]),
-          input_key: "text",
-        };
-      }
-    }
-
-    if (
-      !map.steps.node_id &&
-      (type === "BasicScheduler" || type === "BetaSamplingScheduler") &&
-      "steps" in inp
-    ) {
-      map.steps = { node_id: id, input_key: "steps" };
-      if (
-        type === "BasicScheduler" &&
-        "scheduler" in inp &&
-        !map.scheduler.node_id
-      ) {
-        map.scheduler = { node_id: id, input_key: "scheduler" };
-      }
-    }
-
-    if (
-      !map.sampler_name.node_id &&
-      type === "KSamplerSelect" &&
-      "sampler_name" in inp
-    ) {
-      map.sampler_name = { node_id: id, input_key: "sampler_name" };
-    }
-
-    if (!map.split_step.node_id && type === "SplitSigmas" && "step" in inp) {
-      map.split_step = { node_id: id, input_key: "step" };
-    }
-
-    if (
-      !map.width.node_id &&
-      type === "EmptyLatentImage" &&
-      "width" in inp &&
-      "height" in inp
-    ) {
-      map.width = { node_id: id, input_key: "width" };
-      map.height = { node_id: id, input_key: "height" };
-    }
-
-    if (
-      !map.output_node_id &&
-      (type === "SaveImage" || type === "PreviewImage")
-    ) {
-      map.output_node_id = id;
-    }
-
-    if (workflowType === "anima_snapref_v3" && type === "SnapRefSimple") {
-      const keys = Object.keys(inp);
-      const findKey = (re) => keys.find((k) => re.test(k)) || "";
-      map.snapref_mode = { node_id: id, input_key: findKey(/mode/i) };
-      map.snapref_two_char = { node_id: id, input_key: findKey(/two.*char/i) };
-      map.snapref_fidelity = {
-        node_id: id,
-        input_key: findKey(/fidelity|weight|strength/i),
-      };
-      const imgKeys = keys.filter((k) => /image|ref/i.test(k));
-      map.ref_image_1 = { node_id: id, input_key: imgKeys[0] || "" };
-      map.ref_image_2 = { node_id: id, input_key: imgKeys[1] || "" };
-    }
-  }
-  return map;
-}
-
-function setNodeInput(graph, entry, value) {
-  if (value === undefined || value === null) return;
-  const nodeId = entry?.node_id;
-  const key = entry?.input_key;
-  if (!nodeId || nodeId === "TBD" || !key || key === "TBD") return;
-  if (!graph[nodeId] || typeof graph[nodeId].inputs !== "object") return;
-  graph[nodeId].inputs[key] = value;
-}
-
-function applyNodeMap(wfJson, nodeMap, params, uploadedRefs) {
-  const { cleaned, removed } = sanitizeApiWorkflow(wfJson);
-  if (removed.length > 0) {
-    console.log(
-      "[anima-bridge] Đã bỏ qua node không có class_type:",
-      JSON.stringify(removed),
-    );
-  }
-  const graph = JSON.parse(JSON.stringify(cleaned));
-  const m = nodeMap || {};
-
-  setNodeInput(graph, m.checkpoint_name, params.checkpoint_name);
-  setNodeInput(graph, m.positive_prompt, params.positive_prompt);
-  setNodeInput(graph, m.negative_prompt, params.negative_prompt);
-  setNodeInput(graph, m.seed, params.seed);
-  setNodeInput(graph, m.steps, params.steps);
-  setNodeInput(graph, m.cfg, params.cfg);
-  if (params.sampler && params.sampler.toLowerCase() !== "hybrid") {
-    setNodeInput(graph, m.sampler_name, params.sampler);
-  }
-  if (params.scheduler && params.scheduler.toLowerCase() !== "beta57") {
-    setNodeInput(graph, m.scheduler, params.scheduler);
-  }
-  let effectiveSplit = params.split_step;
-  if (
-    effectiveSplit === undefined &&
-    m.split_step?.node_id &&
-    m.split_step?.input_key
-  ) {
-    const curSplit =
-      graph[m.split_step.node_id]?.inputs?.[m.split_step.input_key];
-    if (
-      typeof curSplit === "number" &&
-      params.steps &&
-      curSplit >= params.steps
-    ) {
-      effectiveSplit = Math.max(1, Math.floor(params.steps * 0.4));
-    }
-  }
-  setNodeInput(graph, m.split_step, effectiveSplit);
-  setNodeInput(graph, m.width, params.width);
-  setNodeInput(graph, m.height, params.height);
-
-  if (params.snapref_params) {
-    setNodeInput(graph, m.snapref_mode, params.snapref_params.mode);
-    setNodeInput(
-      graph,
-      m.snapref_two_char,
-      params.snapref_params.two_characters,
-    );
-    setNodeInput(graph, m.snapref_fidelity, params.snapref_params.fidelity);
-  }
-
-  const fmtRef = (r) => (r.subfolder ? `${r.subfolder}/${r.name}` : r.name);
-  if (uploadedRefs[0])
-    setNodeInput(graph, m.ref_image_1, fmtRef(uploadedRefs[0]));
-  if (uploadedRefs[1])
-    setNodeInput(graph, m.ref_image_2, fmtRef(uploadedRefs[1]));
-
-  return graph;
-}
 const MAX_REF_BYTES = 10 * 1024 * 1024;
 const ALLOWED_SNAPREF_MODES = [
   "Character & Style",
@@ -288,7 +35,11 @@ const DEFAULT_CONFIG = {
   cf_access_client_secret: "",
   poll_interval_ms: 500,
   timeout_ms: 180000,
+  max_concurrent_jobs: 1,
 };
+
+const workflowStore = createWorkflowStore(WORKFLOWS_DIR);
+let activeJobManager = null;
 
 function sanitizeSlug(value, fallback = "default") {
   const clean = String(value || "")
@@ -388,6 +139,10 @@ function publicConfig(cfg) {
       : "",
     poll_interval_ms: cfg.poll_interval_ms,
     timeout_ms: cfg.timeout_ms,
+    max_concurrent_jobs: Math.min(
+      4,
+      Math.max(1, Number(cfg.max_concurrent_jobs) || 1),
+    ),
   };
 }
 
@@ -443,25 +198,14 @@ function sleep(ms) {
 }
 
 function getUserImagesRoot(req) {
-  const dir = req.user?.directories?.userImages;
+  const dir = req?.user?.directories?.userImages;
   if (dir && typeof dir === "string") return path.resolve(dir);
   return path.resolve(process.cwd(), "data", "default-user", "user", "images");
 }
 
-async function uploadRefToComfyUI(cfg, target, rawFilename) {
-  const resolved = resolveRefPath(rawFilename);
-  if (!resolved || !fs.existsSync(resolved.full)) {
-    const err = new Error(`Ref image not found: ${rawFilename}`);
-    err.error_type = "REF_NOT_FOUND";
-    throw err;
-  }
-  const buf = fs.readFileSync(resolved.full);
+async function uploadBufferToComfyUI(cfg, target, buf, filename, mime) {
   const form = new FormData();
-  form.append(
-    "image",
-    new Blob([buf], { type: mimeFromExt(resolved.name) }),
-    resolved.name,
-  );
+  form.append("image", new Blob([buf], { type: mime }), filename);
   form.append("overwrite", "true");
 
   const res = await fetch(`${target}/upload/image`, {
@@ -481,23 +225,159 @@ async function uploadRefToComfyUI(cfg, target, rawFilename) {
   }
   const json = await res.json();
   return {
-    local_filename: resolved.name,
-    name: json.name || resolved.name,
+    local_filename: filename,
+    name: json.name || filename,
     subfolder: json.subfolder || "",
   };
+}
+
+async function uploadRefToComfyUI(cfg, target, rawFilename) {
+  const resolved = resolveRefPath(rawFilename);
+  if (!resolved || !fs.existsSync(resolved.full)) {
+    const err = new Error(`Ref image not found: ${rawFilename}`);
+    err.error_type = "REF_NOT_FOUND";
+    throw err;
+  }
+  const buf = fs.readFileSync(resolved.full);
+  return uploadBufferToComfyUI(
+    cfg,
+    target,
+    buf,
+    resolved.name,
+    mimeFromExt(resolved.name),
+  );
+}
+
+async function uploadInitImageToComfyUI(cfg, target, initImage, imagesRoot) {
+  const raw = String(initImage || "").trim();
+  if (!raw) return null;
+
+  // 1. data:image/...;base64,...
+  if (raw.startsWith("data:image/")) {
+    const commaIdx = raw.indexOf(",");
+    const base64 = (commaIdx >= 0 ? raw.slice(commaIdx + 1) : "").replace(/\s+/g, "");
+    if (!base64) {
+      const err = new Error("Invalid init_image data URL");
+      err.error_type = "INVALID_INIT_IMAGE";
+      throw err;
+    }
+    const buf = Buffer.from(base64, "base64");
+    const fmt = detectImageFormat(buf);
+    if (!fmt) {
+      const err = new Error("Unsupported init_image format (use PNG/JPEG/WebP)");
+      err.error_type = "INVALID_INIT_IMAGE";
+      throw err;
+    }
+    const filename = `init_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${fmt.ext}`;
+    return uploadBufferToComfyUI(cfg, target, buf, filename, fmt.mime);
+  }
+
+  // 2. /user/images/anima_gen/<chat>/<file>
+  const prefix = "/user/images/anima_gen/";
+  const cleanedPath = raw.split("?")[0];
+  if (cleanedPath.startsWith(prefix)) {
+    const rel = cleanedPath.slice(prefix.length);
+    const parts = rel.split("/").filter(Boolean);
+    if (parts.length !== 2) {
+      const err = new Error("Invalid anima_gen init_image path");
+      err.error_type = "INVALID_INIT_IMAGE";
+      throw err;
+    }
+    const safeChat = sanitizeSlug(parts[0], "");
+    const file = parts[1];
+    if (
+      !safeChat ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(file) ||
+      file.includes("..")
+    ) {
+      const err = new Error("Invalid anima_gen init_image filename");
+      err.error_type = "INVALID_INIT_IMAGE";
+      throw err;
+    }
+    const baseDir = path.resolve(imagesRoot, "anima_gen");
+    const fullPath = path.resolve(baseDir, safeChat, file);
+    if (!fullPath.startsWith(baseDir + path.sep) || !fs.existsSync(fullPath)) {
+      const err = new Error(`Init image not found: ${raw}`);
+      err.error_type = "INIT_IMAGE_NOT_FOUND";
+      throw err;
+    }
+    const buf = fs.readFileSync(fullPath);
+    return uploadBufferToComfyUI(cfg, target, buf, file, mimeFromExt(file));
+  }
+
+  // 3. Plugin ref filename
+  const resolvedRef = resolveRefPath(raw);
+  if (resolvedRef && fs.existsSync(resolvedRef.full)) {
+    const buf = fs.readFileSync(resolvedRef.full);
+    return uploadBufferToComfyUI(
+      cfg,
+      target,
+      buf,
+      resolvedRef.name,
+      mimeFromExt(resolvedRef.name),
+    );
+  }
+
+  const err = new Error(`Init image not found: ${raw}`);
+  err.error_type = "INIT_IMAGE_NOT_FOUND";
+  throw err;
+}
+
+function collectOutputMetas(entry, profile, nodeMap) {
+  const outputs = entry?.outputs || {};
+  const configured =
+    Array.isArray(profile?.output_nodes) && profile.output_nodes.length > 0
+      ? profile.output_nodes
+      : Array.isArray(nodeMap?.output_nodes) && nodeMap.output_nodes.length > 0
+        ? nodeMap.output_nodes
+        : nodeMap?.output_node_id
+          ? [{ node_id: String(nodeMap.output_node_id), label: `Output ${nodeMap.output_node_id}` }]
+          : [];
+
+  const metas = [];
+  if (configured.length > 0) {
+    for (const outCfg of configured) {
+      const nid = String(outCfg.node_id || "");
+      const nodeOut = outputs[nid];
+      if (Array.isArray(nodeOut?.images) && nodeOut.images.length > 0) {
+        for (const img of nodeOut.images) {
+          metas.push({
+            imageMeta: img,
+            output_node_id: nid,
+            output_label: outCfg.label || `Output ${nid}`,
+          });
+        }
+      }
+    }
+  }
+  if (metas.length === 0) {
+    for (const [nid, out] of Object.entries(outputs)) {
+      if (Array.isArray(out?.images) && out.images.length > 0) {
+        for (const img of out.images) {
+          metas.push({
+            imageMeta: img,
+            output_node_id: nid,
+            output_label: `Output ${nid}`,
+          });
+        }
+      }
+    }
+  }
+  return metas;
 }
 
 async function pollComfyHistory(
   cfg,
   target,
   promptId,
-  preferredOutputId,
+  profile,
+  nodeMap,
   isAborted,
 ) {
   const deadline = Date.now() + cfg.timeout_ms;
   while (Date.now() < deadline) {
     if (isAborted()) {
-      return { aborted: true, imageMeta: null };
+      return { aborted: true, metas: [] };
     }
     const histRes = await fetch(
       `${target}/history/${encodeURIComponent(promptId)}`,
@@ -530,21 +410,8 @@ async function pollComfyHistory(
           },
         };
       }
-      let imageMeta = null;
-      const preferredOut = preferredOutputId
-        ? entry.outputs?.[preferredOutputId]
-        : null;
-      if (Array.isArray(preferredOut?.images) && preferredOut.images.length > 0) {
-        imageMeta = preferredOut.images[0];
-      } else {
-        for (const out of Object.values(entry.outputs || {})) {
-          if (Array.isArray(out?.images) && out.images.length > 0) {
-            imageMeta = out.images[0];
-            break;
-          }
-        }
-      }
-      if (imageMeta) return { aborted: false, imageMeta };
+      const metas = collectOutputMetas(entry, profile, nodeMap);
+      if (metas.length > 0) return { aborted: false, metas };
     }
     await sleep(cfg.poll_interval_ms);
   }
@@ -557,36 +424,14 @@ async function pollComfyHistory(
   };
 }
 
-async function downloadAndSaveOutputImage(
+async function downloadAndSaveOutputImages(
   cfg,
   target,
-  imageMeta,
+  metas,
   imagesRoot,
   chatId,
   seed,
 ) {
-  const qs = new URLSearchParams({
-    filename: imageMeta.filename,
-    subfolder: imageMeta.subfolder || "",
-    type: imageMeta.type || "output",
-  });
-  const viewRes = await fetch(`${target}/view?${qs.toString()}`, {
-    method: "GET",
-    headers: buildHeaders(cfg),
-    redirect: "manual",
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!viewRes.ok) {
-    const text = await viewRes.text().catch(() => "");
-    return {
-      error: {
-        status: 502,
-        error_type: classifyHttpError(viewRes, text),
-        error: `GET /view failed (HTTP ${viewRes.status})`,
-      },
-    };
-  }
-
   const baseDir = path.resolve(imagesRoot, "anima_gen");
   const safeChat = sanitizeSlug(chatId, "default_chat");
   const targetDir = path.resolve(baseDir, safeChat);
@@ -599,19 +444,67 @@ async function downloadAndSaveOutputImage(
       },
     };
   }
-
-  const imgBuffer = Buffer.from(await viewRes.arrayBuffer());
   fs.mkdirSync(targetDir, { recursive: true });
-  const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString("hex")}.png`;
-  fs.writeFileSync(path.join(targetDir, outFilename), imgBuffer);
 
-  return {
-    filename: outFilename,
-    image_url: `/user/images/anima_gen/${safeChat}/${outFilename}`,
-  };
+  const images = [];
+  for (const item of metas) {
+    const { imageMeta, output_node_id, output_label } = item;
+    const qs = new URLSearchParams({
+      filename: imageMeta.filename,
+      subfolder: imageMeta.subfolder || "",
+      type: imageMeta.type || "output",
+    });
+    const viewRes = await fetch(`${target}/view?${qs.toString()}`, {
+      method: "GET",
+      headers: buildHeaders(cfg),
+      redirect: "manual",
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!viewRes.ok) {
+      const text = await viewRes.text().catch(() => "");
+      return {
+        error: {
+          status: 502,
+          error_type: classifyHttpError(viewRes, text),
+          error: `GET /view failed (HTTP ${viewRes.status})`,
+        },
+      };
+    }
+
+    const imgBuffer = Buffer.from(await viewRes.arrayBuffer());
+    const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString("hex")}.png`;
+    fs.writeFileSync(path.join(targetDir, outFilename), imgBuffer);
+
+    images.push({
+      filename: outFilename,
+      image_url: `/user/images/anima_gen/${safeChat}/${outFilename}`,
+      output_node_id,
+      output_label,
+    });
+  }
+
+  return { images };
 }
 
 export async function init(router) {
+  activeJobManager = createJobManager({
+    dataDir: DATA_DIR,
+    loadConfig,
+    getWorkflowBundle: (id) => workflowStore.getWorkflowBundle(id),
+    uploadRefToComfyUI,
+    uploadInitImageToComfyUI,
+    getUserImagesRoot,
+    buildHeaders,
+    normalizeUrl,
+    classifyHttpError,
+    applyNodeMap,
+  });
+
+  // Fire-and-forget startup recovery
+  activeJobManager.recoverOnStartup().catch((err) => {
+    console.warn("[anima-bridge] Job startup recovery error:", err.message);
+  });
+
   router.get("/config", (_req, res) => {
     res.json(publicConfig(loadConfig()));
   });
@@ -695,6 +588,12 @@ export async function init(router) {
           Math.max(5000, Number(body.timeout_ms) || DEFAULT_CONFIG.timeout_ms),
         );
       }
+      if (body.max_concurrent_jobs !== undefined) {
+        next.max_concurrent_jobs = Math.min(
+          4,
+          Math.max(1, Number(body.max_concurrent_jobs) || DEFAULT_CONFIG.max_concurrent_jobs),
+        );
+      }
       if (body.clear_cf_token === true) {
         next.cf_access_client_id = "";
         next.cf_access_client_secret = "";
@@ -708,6 +607,7 @@ export async function init(router) {
     }
   });
 
+  // ---- Refs ----
   router.post("/refs/upload", async (req, res) => {
     try {
       const body = await readJsonBody(req);
@@ -784,33 +684,56 @@ export async function init(router) {
     return res.json({ ok: true, filename: resolved.name });
   });
 
-  router.get("/workflows", (_req, res) => {
-    const result = {};
-    for (const wfType of ALLOWED_WORKFLOWS) {
-      const bundle = loadWorkflowBundle(wfType);
-      result[wfType] = bundle
-        ? {
-            exists: true,
-            updated_at: bundle.updated_at,
-            node_count: Object.keys(bundle.workflow).length,
-            node_map: bundle.node_map,
-            nodes_summary: summarizeWorkflow(bundle.workflow),
-          }
-        : { exists: false, node_map: null, nodes_summary: {} };
+  // ---- Physical Image Deletion (SRS 9.3) ----
+  router.delete("/images/:chat_id/:filename", (req, res) => {
+    const safeChat = sanitizeSlug(req.params.chat_id, "");
+    const file = String(req.params.filename || "");
+    if (
+      !safeChat ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(file) ||
+      file.includes("..")
+    ) {
+      return res.status(400).json({ ok: false, deleted: false, error: "Invalid path" });
     }
-    return res.json({ ok: true, workflows: result });
+    const baseDir = path.resolve(getUserImagesRoot(req), "anima_gen");
+    const targetPath = path.resolve(baseDir, safeChat, file);
+    if (!targetPath.startsWith(baseDir + path.sep)) {
+      return res.status(400).json({ ok: false, deleted: false, error: "Invalid path" });
+    }
+    if (!fs.existsSync(targetPath)) {
+      return res.status(404).json({ ok: false, deleted: false, error: "Image not found" });
+    }
+    try {
+      fs.unlinkSync(targetPath);
+      return res.status(200).json({ ok: true, deleted: true, filename: file });
+    } catch (err) {
+      return res.status(500).json({ ok: false, deleted: false, error: err.message || String(err) });
+    }
   });
 
+  // ---- Multi-Workflow Registry ----
+  router.get("/workflows", (_req, res) => {
+    const data = workflowStore.listWorkflows();
+    return res.json({ ok: true, ...data });
+  });
+
+  router.post("/workflows", async (req, res) => {
+    try {
+      const body = await readJsonBody(req);
+      const profile = workflowStore.createWorkflow(body);
+      return res.status(201).json({ ok: true, workflow: profile });
+    } catch (err) {
+      return res
+        .status(400)
+        .json({ ok: false, error: err.message || String(err) });
+    }
+  });
+
+  // Legacy aliases MUST be registered before /:id parameterized routes
   router.post("/workflows/upload", async (req, res) => {
     try {
       const body = await readJsonBody(req);
-      const wfType = String(body.workflow_type || "");
-      if (!ALLOWED_WORKFLOWS.includes(wfType)) {
-        return res.status(400).json({
-          ok: false,
-          error: "workflow_type phải là anima_t2i hoặc anima_snapref_v3",
-        });
-      }
+      const wfId = String(body.workflow_type || body.id || "");
       const wf = body.workflow_json;
       if (!wf || typeof wf !== "object" || Array.isArray(wf)) {
         return res.status(400).json({
@@ -825,22 +748,15 @@ export async function init(router) {
             'Đây là ComfyUI UI format. Vui lòng xuất bằng nút "Export (API)" trong ComfyUI!',
         });
       }
-
-      const { cleaned, removed } = sanitizeApiWorkflow(wf);
-      saveWorkflowFile(wfType, cleaned);
-      const nodeMap =
-        body.node_map && typeof body.node_map === "object"
-          ? body.node_map
-          : suggestNodeMap(cleaned, wfType);
-      saveNodeMapFile(wfType, nodeMap);
-
+      const result = workflowStore.saveWorkflowJson(
+        wfId,
+        wf,
+        body.node_map && typeof body.node_map === "object" ? body.node_map : null,
+      );
       return res.json({
         ok: true,
-        workflow_type: wfType,
-        node_count: Object.keys(cleaned).length,
-        removed_count: removed.length,
-        node_map: nodeMap,
-        nodes_summary: summarizeWorkflow(cleaned),
+        workflow_type: wfId,
+        ...result,
       });
     } catch (err) {
       return res
@@ -852,12 +768,7 @@ export async function init(router) {
   router.post("/workflows/map", async (req, res) => {
     try {
       const body = await readJsonBody(req);
-      const wfType = String(body.workflow_type || "");
-      if (!ALLOWED_WORKFLOWS.includes(wfType)) {
-        return res
-          .status(400)
-          .json({ ok: false, error: "workflow_type không hợp lệ" });
-      }
+      const wfId = String(body.workflow_type || body.id || "");
       if (
         !body.node_map ||
         typeof body.node_map !== "object" ||
@@ -867,11 +778,11 @@ export async function init(router) {
           .status(400)
           .json({ ok: false, error: "node_map phải là object JSON" });
       }
-      saveNodeMapFile(wfType, body.node_map);
+      const saved = workflowStore.saveNodeMap(wfId, body.node_map);
       return res.json({
         ok: true,
-        workflow_type: wfType,
-        node_map: body.node_map,
+        workflow_type: wfId,
+        node_map: saved,
       });
     } catch (err) {
       return res
@@ -880,7 +791,184 @@ export async function init(router) {
     }
   });
 
-  // ---- Generate ----
+  router.put("/workflows/:id", async (req, res) => {
+    try {
+      const body = await readJsonBody(req);
+      const nodeMap =
+        body.node_map && typeof body.node_map === "object" ? body.node_map : null;
+      const updated = workflowStore.updateWorkflow(req.params.id, body, nodeMap);
+      return res.json({ ok: true, workflow: updated });
+    } catch (err) {
+      return res
+        .status(400)
+        .json({ ok: false, error: err.message || String(err) });
+    }
+  });
+
+  router.delete("/workflows/:id", (req, res) => {
+    try {
+      const removed = workflowStore.deleteWorkflow(req.params.id);
+      return res.json({ ok: true, deleted: removed.id });
+    } catch (err) {
+      return res
+        .status(400)
+        .json({ ok: false, error: err.message || String(err) });
+    }
+  });
+
+  router.post("/workflows/:id/upload", async (req, res) => {
+    try {
+      const body = await readJsonBody(req);
+      const wf = body.workflow_json;
+      if (!wf || typeof wf !== "object" || Array.isArray(wf)) {
+        return res.status(400).json({
+          ok: false,
+          error: "workflow_json phải là object JSON hợp lệ.",
+        });
+      }
+      if (Array.isArray(wf.nodes) && Array.isArray(wf.links)) {
+        return res.status(400).json({
+          ok: false,
+          error:
+            'Đây là ComfyUI UI format. Vui lòng xuất bằng nút "Export (API)" trong ComfyUI!',
+        });
+      }
+      const result = workflowStore.saveWorkflowJson(
+        req.params.id,
+        wf,
+        body.node_map && typeof body.node_map === "object" ? body.node_map : null,
+      );
+      return res.json({
+        ok: true,
+        workflow_id: req.params.id,
+        ...result,
+      });
+    } catch (err) {
+      return res
+        .status(400)
+        .json({ ok: false, error: err.message || String(err) });
+    }
+  });
+
+  router.post("/workflows/:id/validate", async (req, res) => {
+    try {
+      const body = await readJsonBody(req);
+      const bundle = workflowStore.getWorkflowBundle(req.params.id);
+      if (!bundle) {
+        return res.status(404).json({
+          ok: false,
+          valid: false,
+          issues: [{ field: "workflow", message: "Workflow JSON chưa được upload" }],
+        });
+      }
+      const nodeMap =
+        body.node_map && typeof body.node_map === "object"
+          ? body.node_map
+          : bundle.node_map || suggestNodeMap(bundle.workflow, bundle.profile.category);
+      const profile = body.profile && typeof body.profile === "object"
+        ? { ...bundle.profile, ...body.profile }
+        : bundle.profile;
+      const validation = validateNodeMap(bundle.workflow, nodeMap, profile);
+      return res.json({ ok: true, ...validation });
+    } catch (err) {
+      return res
+        .status(400)
+        .json({ ok: false, valid: false, issues: [{ field: "error", message: err.message || String(err) }] });
+    }
+  });
+
+  // ---- Background Jobs ----
+  router.post("/jobs", async (req, res) => {
+    try {
+      const body = await readJsonBody(req);
+      const items = Array.isArray(body.jobs) ? body.jobs : [body];
+      if (items.length === 0) {
+        return res.status(400).json({ ok: false, error: "No jobs provided" });
+      }
+      const created = activeJobManager.enqueueJobs(items);
+      return res.status(202).json({
+        ok: true,
+        job_ids: created.map((j) => j.id),
+        jobs: created,
+      });
+    } catch (err) {
+      return res
+        .status(400)
+        .json({ ok: false, error: err.message || String(err) });
+    }
+  });
+
+  router.get("/jobs", (req, res) => {
+    const data = activeJobManager.listJobs({
+      chat_id: req.query?.chat_id,
+      status: req.query?.status,
+      unattached: req.query?.unattached,
+    });
+    return res.json({ ok: true, ...data });
+  });
+
+  router.get("/jobs/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const unsubscribe = activeJobManager.subscribe(res);
+    res.write(": connected\n\n");
+
+    req.on("close", () => {
+      unsubscribe();
+    });
+  });
+
+  router.delete("/jobs/cleanup", (_req, res) => {
+    const result = activeJobManager.cleanupJobs();
+    return res.json({ ok: true, ...result });
+  });
+
+  router.get("/jobs/:id", (req, res) => {
+    const job = activeJobManager.getJob(req.params.id);
+    if (!job) {
+      return res.status(404).json({ ok: false, error: "Job not found" });
+    }
+    return res.json({ ok: true, job });
+  });
+
+  router.post("/jobs/:id/cancel", async (req, res) => {
+    const job = await activeJobManager.cancelJob(req.params.id);
+    if (!job) {
+      return res.status(404).json({ ok: false, error: "Job not found" });
+    }
+    return res.json({ ok: true, job });
+  });
+
+  router.post("/jobs/:id/retry", async (req, res) => {
+    try {
+      const body = await readJsonBody(req);
+      const next = activeJobManager.retryJob(req.params.id, {
+        randomize_seed: Boolean(body.randomize_seed),
+      });
+      if (!next) {
+        return res.status(404).json({ ok: false, error: "Job not found" });
+      }
+      return res.status(202).json({ ok: true, job: next });
+    } catch (err) {
+      return res
+        .status(400)
+        .json({ ok: false, error: err.message || String(err) });
+    }
+  });
+
+  router.post("/jobs/:id/ack", (req, res) => {
+    const job = activeJobManager.ackJob(req.params.id);
+    if (!job) {
+      return res.status(404).json({ ok: false, error: "Job not found" });
+    }
+    return res.json({ ok: true, job });
+  });
+
+  // ---- Synchronous Generate ----
   router.post("/generate", async (req, res) => {
     const cfg = loadConfig();
     let clientAborted = false;
@@ -892,10 +980,10 @@ export async function init(router) {
       const body = await readJsonBody(req);
       const target = normalizeUrl(cfg.target_url);
 
-      const workflowType =
-        body.workflow_type === "anima_snapref_v3"
-          ? "anima_snapref_v3"
-          : "anima_t2i";
+      const workflowType = String(body.workflow_type || "anima_t2i");
+      const wfBundle = workflowStore.getWorkflowBundle(workflowType);
+      const profile = wfBundle?.profile || null;
+
       const positivePrompt = String(body.positive_prompt || "").trim();
       const negativePrompt = String(body.negative_prompt || "").trim();
       const rawSeed = Number(body.seed);
@@ -911,10 +999,19 @@ export async function init(router) {
         : 2.3;
       const sampler = String(body.sampler || "hybrid");
       const scheduler = String(body.scheduler || "beta");
+      const aspectRatio = body.aspect_ratio ? String(body.aspect_ratio) : undefined;
+      const megapixels = Number.isFinite(Number(body.megapixels))
+        ? Number(body.megapixels)
+        : undefined;
+      const multiple = Number.isFinite(Number(body.multiple))
+        ? Number(body.multiple)
+        : undefined;
 
       let snaprefParams = null;
       const uploadedRefs = [];
-      if (workflowType === "anima_snapref_v3") {
+      let uploadedInitImage = null;
+
+      if (profile?.capabilities?.supports_snapref || workflowType === "anima_snapref_v3") {
         const sp = body.snapref_params || {};
         const rawFidelity = Number(sp.fidelity);
         snaprefParams = {
@@ -926,12 +1023,24 @@ export async function init(router) {
             ? Math.min(1, Math.max(0.5, rawFidelity))
             : 0.9,
         };
-        const refList = Array.isArray(body.refs)
-          ? body.refs.filter(Boolean).slice(0, 2)
-          : [];
-        for (const refFilename of refList) {
-          uploadedRefs.push(await uploadRefToComfyUI(cfg, target, refFilename));
-        }
+      }
+
+      const maxRefs = profile?.capabilities?.max_refs || 2;
+      const refList = Array.isArray(body.refs)
+        ? body.refs.filter(Boolean).slice(0, maxRefs)
+        : [];
+      for (const refFilename of refList) {
+        uploadedRefs.push(await uploadRefToComfyUI(cfg, target, refFilename));
+      }
+
+      const imagesRoot = getUserImagesRoot(req);
+      if (body.init_image) {
+        uploadedInitImage = await uploadInitImageToComfyUI(
+          cfg,
+          target,
+          body.init_image,
+          imagesRoot,
+        );
       }
 
       const checkpointName = body.checkpoint_name
@@ -940,7 +1049,6 @@ export async function init(router) {
       const splitStep = Number.isFinite(Number(body.split_step))
         ? Number(body.split_step)
         : undefined;
-      const wfBundle = loadWorkflowBundle(workflowType);
       const useTemplate = Boolean(wfBundle && body.force_mock !== true);
 
       const promptPayload = useTemplate
@@ -959,9 +1067,15 @@ export async function init(router) {
               split_step: splitStep,
               width,
               height,
+              aspect_ratio: aspectRatio,
+              megapixels,
+              multiple,
               snapref_params: snaprefParams,
+              extra_params: body.extra_params || {},
             },
             uploadedRefs,
+            profile,
+            uploadedInitImage,
           )
         : {
             _mock_meta: {
@@ -977,6 +1091,8 @@ export async function init(router) {
               scheduler,
               snapref_params: snaprefParams,
               uploaded_refs: uploadedRefs,
+              uploaded_init_image: uploadedInitImage,
+              extra_params: body.extra_params || {},
             },
           };
 
@@ -1024,7 +1140,8 @@ export async function init(router) {
         cfg,
         target,
         promptId,
-        wfBundle?.node_map?.output_node_id,
+        profile,
+        wfBundle?.node_map,
         () => clientAborted,
       );
       if (pollResult.aborted) {
@@ -1045,11 +1162,11 @@ export async function init(router) {
         });
       }
 
-      const saved = await downloadAndSaveOutputImage(
+      const saved = await downloadAndSaveOutputImages(
         cfg,
         target,
-        pollResult.imageMeta,
-        getUserImagesRoot(req),
+        pollResult.metas,
+        imagesRoot,
         body.chat_id,
         seed,
       );
@@ -1064,8 +1181,9 @@ export async function init(router) {
       return res.json({
         ok: true,
         prompt_id: promptId,
-        image_url: saved.image_url,
-        filename: saved.filename,
+        images: saved.images,
+        image_url: saved.images[0].image_url,
+        filename: saved.images[0].filename,
         workflow_type: workflowType,
         seed,
         width,
@@ -1074,6 +1192,9 @@ export async function init(router) {
         cfg: cfgScale,
         sampler,
         scheduler,
+        aspect_ratio: aspectRatio,
+        megapixels,
+        multiple,
         snapref_params: snaprefParams,
         refs_used: uploadedRefs.map((r) => r.local_filename),
         positive_prompt: positivePrompt,
@@ -1116,4 +1237,9 @@ export async function init(router) {
   );
 }
 
-export async function exit() {}
+export async function exit() {
+  if (activeJobManager) {
+    activeJobManager.destroy();
+    activeJobManager = null;
+  }
+}

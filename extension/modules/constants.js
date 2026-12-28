@@ -1,0 +1,160 @@
+export const EXT_KEY = "anima_image";
+export const EXT_VERSION = "0.5.0";
+export const PLUGIN_BASE = "/api/plugins/anima-bridge";
+export const MAX_REF_BYTES = 10 * 1024 * 1024;
+
+export const CHECKPOINTS = [
+  "anima-aesthetic-v1.1.safetensors",
+  "Anima-2.9B-preview-v1.safetensors",
+  "AnimaYume_v15_base.safetensors",
+  "anima-base-v1.0.safetensors",
+];
+
+export const DEFAULT_NEGATIVE_PROMPT = [
+  "worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration,",
+  "bad anatomy, extra fingers, deformed hands, watermark, signature, text,",
+  "3d, photorealistic, bad proportions, cropped leg",
+].join(" ");
+
+export const SAMPLER_PRESETS = [
+  {
+    id: "hybrid",
+    label: "HYBRID (euler_a → res_multistep | beta | CFG 4.0)",
+    sampler: "hybrid",
+    scheduler: "beta",
+    cfg: 4.0,
+    steps: 30,
+  },
+  {
+    id: "cfgpp",
+    label: "euler_ancestral_cfg_pp + beta | CFG 2.3",
+    sampler: "euler_ancestral_cfg_pp",
+    scheduler: "beta",
+    cfg: 2.3,
+    steps: 30,
+  },
+  {
+    id: "beta57",
+    label: "res_multistep + beta57 | CFG 4.5",
+    sampler: "res_multistep",
+    scheduler: "beta57",
+    cfg: 4.5,
+    steps: 30,
+  },
+];
+
+export const ASPECT_PRESETS = [
+  { label: "512×320 Test", width: 512, height: 320 },
+  { label: "832×1216 Dọc", width: 832, height: 1216 },
+  { label: "1024×1024 Vuông", width: 1024, height: 1024 },
+  { label: "1216×832 Ngang", width: 1216, height: 832 },
+];
+
+export const RESOLUTION_SELECTOR_RATIOS = [
+  "1:1 (Square)",
+  "2:3 (Portrait)",
+  "3:4 (Portrait)",
+  "9:16 (Portrait)",
+  "3:2 (Landscape)",
+  "4:3 (Landscape)",
+  "16:9 (Landscape)",
+];
+
+export const POS_RANK = { left: 0, center: 1, right: 2, background: 3 };
+export const SCORE_STRIP_CKPTS = [
+  "anima-aesthetic-v1.1",
+  "anima-2.9b-preview-v1",
+];
+
+export const BUILTIN_WORKFLOW_FALLBACKS = [
+  {
+    id: "anima_t2i",
+    name: "Anima T2I",
+    short_label: "T2I",
+    model_family: "anima",
+    category: "t2i",
+    badge_color: "#4a9eff",
+    enabled: true,
+    capabilities: {
+      supports_refs: false,
+      max_refs: 0,
+      supports_init_image: false,
+      supports_negative_prompt: true,
+      supports_checkpoint: true,
+      supports_snapref_controls: false,
+      multi_output: false,
+    },
+    size_mode: "wh",
+    defaults: {
+      preset_id: "hybrid",
+      sampler: "hybrid",
+      scheduler: "beta",
+      cfg: 4.0,
+      steps: 30,
+      width: 832,
+      height: 1216,
+      aspect_ratio: "2:3 (Portrait)",
+      megapixels: 1.0,
+      multiple: 64,
+    },
+    prompt: {
+      format: "danbooru",
+      guide_key: "t2i_guide_text",
+      tag_limit: 48,
+      strip_score_on: ["anima-aesthetic-v1.1", "anima-2.9b-preview-v1"],
+    },
+    routing: {
+      auto_route: true,
+      condition: "fallback",
+      priority: 0,
+    },
+    output_nodes: [],
+    extra_params: [],
+  },
+  {
+    id: "anima_snapref_v3",
+    name: "Anima SnapRef v3",
+    short_label: "SnapRef",
+    model_family: "anima",
+    category: "ref",
+    badge_color: "#a78bfa",
+    enabled: true,
+    capabilities: {
+      supports_refs: true,
+      max_refs: 2,
+      supports_init_image: false,
+      supports_negative_prompt: true,
+      supports_checkpoint: true,
+      supports_snapref_controls: true,
+      multi_output: false,
+    },
+    size_mode: "wh",
+    defaults: {
+      preset_id: "cfgpp",
+      sampler: "euler_ancestral_cfg_pp",
+      scheduler: "beta",
+      cfg: 2.3,
+      steps: 30,
+      width: 832,
+      height: 1216,
+      aspect_ratio: "2:3 (Portrait)",
+      megapixels: 1.0,
+      multiple: 64,
+      mode: "Character & Style",
+      fidelity: 0.9,
+    },
+    prompt: {
+      format: "danbooru",
+      guide_key: "snapref_guide_text",
+      tag_limit: 40,
+      strip_score_on: ["anima-aesthetic-v1.1", "anima-2.9b-preview-v1"],
+    },
+    routing: {
+      auto_route: true,
+      condition: "has_ref_max_2_chars",
+      priority: 100,
+    },
+    output_nodes: [],
+    extra_params: [],
+  },
+];

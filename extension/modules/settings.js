@@ -1,0 +1,1914 @@
+import { renderCharacterRegistry } from "./characters.js";
+import { CHECKPOINTS, EXT_VERSION, PLUGIN_BASE } from "./constants.js";
+import {
+  apiFetch,
+  getAuthHeaders,
+  getSettings,
+  saveSettings,
+  slugify,
+} from "./context.js";
+import {
+  el,
+  makeAccordion,
+  makeCheckboxRow,
+  makeField,
+  showToast,
+} from "./dom.js";
+import { decorateAllMessages } from "./gallery.js";
+import { getConnectionProfiles } from "./pipeline.js";
+import {
+  createWorkflow,
+  deleteWorkflow,
+  getWorkflowList,
+  refreshWorkflows,
+  updateWorkflow,
+  uploadWorkflowFile,
+  validateWorkflow,
+} from "./workflows.js";
+
+const CORE_NODE_MAP_SLOTS = [
+  ["positive_prompt", "Positive Prompt"],
+  ["negative_prompt", "Negative Prompt"],
+  ["seed", "Seed"],
+  ["steps", "Steps"],
+  ["cfg", "CFG"],
+  ["sampler_name", "Sampler Name"],
+  ["scheduler", "Scheduler"],
+  ["split_step", "Split Step"],
+  ["width", "Width"],
+  ["height", "Height"],
+  ["checkpoint_name", "Checkpoint / UNET"],
+  ["aspect_ratio", "Aspect Ratio"],
+  ["megapixels", "Megapixels"],
+  ["multiple", "Multiple"],
+  ["init_image", "Init Image"],
+  ["ref_image_1", "Ref Image 1"],
+  ["ref_image_2", "Ref Image 2"],
+  ["snapref_mode", "SnapRef Mode"],
+  ["snapref_two_char", "SnapRef 2-Char"],
+  ["snapref_fidelity", "SnapRef Fidelity"],
+];
+
+const WF_CATEGORIES = [
+  ["t2i", "T2I (Text to Image)"],
+  ["ref", "Reference (SnapRef / IP)"],
+  ["image_edit", "Image Edit (Img2Img)"],
+  ["upscale", "Upscale"],
+  ["other", "Other"],
+];
+
+const WF_MODEL_FAMILIES = [
+  ["anima", "Anima"],
+  ["flux", "Flux"],
+  ["sdxl", "SDXL / Illustrious"],
+  ["minimax", "MiniMax H3"],
+  ["qwen", "Qwen Image"],
+  ["other", "Other"],
+];
+
+const WF_SIZE_MODES = [
+  ["wh", "Width × Height"],
+  ["resolution_selector", "Resolution Selector"],
+  ["megapixels", "Megapixels"],
+  ["none", "Theo ảnh gốc / Không chỉnh"],
+];
+
+const WF_PROMPT_FORMATS = [
+  ["tags", "Tags (Danbooru)"],
+  ["danbooru", "Danbooru (Legacy)"],
+  ["natural_language", "Natural Language"],
+];
+
+const EXTRA_PARAM_TYPES = ["text", "number", "boolean", "select"];
+
+function deepClone(obj) {
+  try {
+    return JSON.parse(JSON.stringify(obj ?? {}));
+  } catch {
+    return {};
+  }
+}
+
+function getOwnInputKeys(nodesSummary, nodeId) {
+  if (!nodeId || !nodesSummary || typeof nodesSummary !== "object") return [];
+  const info = Object.prototype.hasOwnProperty.call(nodesSummary, nodeId)
+    ? nodesSummary[nodeId]
+    : null;
+  if (!info || !Array.isArray(info.input_keys)) return [];
+  return info.input_keys.map((k) => String(k));
+}
+
+function buildNodeIdOptions(nodesSummary, selectedId) {
+  const opts = [
+    el("option", { value: "", text: "(Không map)", selected: !selectedId }),
+  ];
+  const entries = Object.entries(nodesSummary || {});
+  let foundSelected = !selectedId;
+  for (const [id, info] of entries) {
+    const classType = info?.class_type || "unknown";
+    const title = info?.title ? ` · ${info.title}` : "";
+    const isSel = String(id) === String(selectedId || "");
+    if (isSel) foundSelected = true;
+    opts.push(
+      el("option", {
+        value: id,
+        text: `${id} — ${classType}${title}`,
+        selected: isSel,
+      }),
+    );
+  }
+  if (!foundSelected && selectedId) {
+    opts.push(
+      el("option", {
+        value: String(selectedId),
+        text: `${selectedId} — (không có trong JSON)`,
+        selected: true,
+      }),
+    );
+  }
+  return opts;
+}
+
+function buildInputKeyOptions(nodesSummary, nodeId, selectedKey) {
+  const keys = getOwnInputKeys(nodesSummary, nodeId);
+  const opts = [
+    el("option", { value: "", text: "(input key)", selected: !selectedKey }),
+  ];
+  let foundSelected = !selectedKey;
+  for (const key of keys) {
+    const isSel = key === selectedKey;
+    if (isSel) foundSelected = true;
+    opts.push(el("option", { value: key, text: key, selected: isSel }));
+  }
+  if (!foundSelected && selectedKey) {
+    opts.push(
+      el("option", {
+        value: String(selectedKey),
+        text: `${selectedKey} (custom)`,
+        selected: true,
+      }),
+    );
+  }
+  return opts;
+}
+
+function makeSelectFromPairs(pairs, selectedValue, onChange) {
+  const select = el(
+    "select",
+    {
+      className: "text_pole",
+      onChange: () => onChange?.(select.value),
+    },
+    pairs.map(([value, label]) =>
+      el("option", {
+        value,
+        text: label,
+        selected: String(selectedValue ?? "") === String(value),
+      }),
+    ),
+  );
+  return select;
+}
+
+function sanitizeBackupWorkflowProfile(wf) {
+  if (!wf || typeof wf !== "object" || !wf.id) return null;
+  const copy = deepClone(wf);
+  // Remove server-only runtime metadata if present
+  delete copy.nodes_summary;
+  delete copy.exists;
+  delete copy.node_count;
+  return copy;
+}
+
+export async function mountSettingsPanel() {
+  const host =
+    document.querySelector("#extensions_settings2") ||
+    document.querySelector("#extensions_settings");
+  if (!host || host.querySelector("#anima-image-settings")) return;
+
+  const settings = getSettings();
+
+  // --- Section 1: Connection & Cloudflare ---
+  const connDot = el("span", { className: "anima-status-dot" });
+  const connBadge = el("span", {
+    className: "anima-accordion-badge",
+    text: "Chưa kiểm tra",
+  });
+  const setConnState = (state, label) => {
+    connDot.className = `anima-status-dot${state ? ` is-${state}` : ""}`;
+    connBadge.className = `anima-accordion-badge${state ? ` is-${state}` : ""}`;
+    connBadge.textContent = label;
+  };
+
+  const urlInput = el("input", {
+    type: "text",
+    className: "text_pole",
+    placeholder: "http://127.0.0.1:8188",
+    value: "http://127.0.0.1:8188",
+  });
+  const cfIdInput = el("input", {
+    type: "text",
+    className: "text_pole",
+    placeholder: "CF-Access-Client-Id (bỏ trống khi dùng Mock)",
+  });
+  const cfSecretInput = el("input", {
+    type: "password",
+    className: "text_pole",
+    placeholder: "CF-Access-Client-Secret (để trống nếu giữ secret cũ)",
+  });
+  const maxConcurrentInput = el("input", {
+    type: "number",
+    className: "text_pole",
+    min: "1",
+    max: "4",
+    value: "1",
+  });
+  const notifCheckbox = el("input", {
+    type: "checkbox",
+    checked: Boolean(settings.enable_notifications),
+    onChange: async () => {
+      const enabled = notifCheckbox.checked;
+      if (enabled && typeof Notification !== "undefined") {
+        if (Notification.permission === "default") {
+          try {
+            const perm = await Notification.requestPermission();
+            if (perm !== "granted") {
+              showToast(
+                "Trình duyệt chưa cấp quyền thông báo (có thể bật lại trong Site Settings).",
+                "err",
+              );
+            }
+          } catch {
+            // Ignore permission prompt errors
+          }
+        } else if (Notification.permission === "denied") {
+          showToast("Quyền thông báo đang bị chặn trong trình duyệt.", "err");
+        }
+      }
+      settings.enable_notifications = enabled;
+      saveSettings();
+    },
+  });
+
+  const cfBadge = el("span", {
+    className: "anima-muted",
+    text: "CF Token: chưa kiểm tra",
+  });
+  const updateCfBadge = (cfg) => {
+    cfBadge.textContent = cfg?.has_cf_token
+      ? `CF Token: Đã lưu (${cfg.cf_client_id_preview || "OK"})`
+      : "CF Token: Chưa cấu hình";
+  };
+
+  const statusEl = el("div", {
+    className: "anima-status",
+    text: "Chưa kiểm tra kết nối.",
+  });
+
+  const clearCfBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn anima-danger",
+    text: "Xóa CF Token",
+    onClick: async () => {
+      if (!confirm("Xóa Cloudflare Access Service Token đã lưu?")) return;
+      try {
+        const data = await apiFetch("/config/credentials", {
+          method: "POST",
+          json: { clear_cf_token: true },
+        });
+        cfIdInput.value = "";
+        cfSecretInput.value = "";
+        updateCfBadge(data);
+        statusEl.className = "anima-status is-ok";
+        statusEl.textContent = "Đã xóa CF Token.";
+      } catch (err) {
+        statusEl.className = "anima-status is-err";
+        statusEl.textContent = `Xóa thất bại: ${err.message}`;
+      }
+    },
+  });
+
+  const saveBtn = el("button", {
+    type: "button",
+    className: "menu_button anima-primary",
+    text: "Lưu kết nối",
+    onClick: async () => {
+      statusEl.className = "anima-status";
+      statusEl.textContent = "Đang lưu...";
+      try {
+        const maxJobs = Math.min(
+          4,
+          Math.max(1, Number(maxConcurrentInput.value) || 1),
+        );
+        maxConcurrentInput.value = String(maxJobs);
+        const payload = {
+          target_url: urlInput.value.trim(),
+          max_concurrent_jobs: maxJobs,
+        };
+        if (cfIdInput.value.trim()) {
+          payload.cf_access_client_id = cfIdInput.value.trim();
+        }
+        if (cfSecretInput.value.trim()) {
+          payload.cf_access_client_secret = cfSecretInput.value.trim();
+        }
+        const data = await apiFetch("/config/credentials", {
+          method: "POST",
+          json: payload,
+        });
+        urlInput.value = data.target_url;
+        if (data.max_concurrent_jobs !== undefined) {
+          maxConcurrentInput.value = String(data.max_concurrent_jobs);
+        }
+        cfSecretInput.value = "";
+        updateCfBadge(data);
+        statusEl.className = "anima-status is-ok";
+        statusEl.textContent = `Đã lưu: ${data.target_url} (max jobs: ${data.max_concurrent_jobs ?? maxJobs})`;
+        showToast("Đã lưu cấu hình kết nối.", "ok");
+      } catch (err) {
+        statusEl.className = "anima-status is-err";
+        statusEl.textContent = `Lưu thất bại: ${err.message}`;
+      }
+    },
+  });
+
+  const testBtn = el("button", {
+    type: "button",
+    className: "menu_button",
+    text: "Test Connection",
+    onClick: async () => {
+      statusEl.className = "anima-status";
+      statusEl.textContent = "Đang gọi /health ...";
+      try {
+        const data = await apiFetch("/health");
+        const devName = data.system_stats?.devices?.[0]?.name || "OK";
+        statusEl.className = "anima-status is-ok";
+        statusEl.textContent = `Kết nối OK (${data.status}) · ${devName}`;
+        setConnState("ok", "Online");
+      } catch (err) {
+        statusEl.className = "anima-status is-err";
+        statusEl.textContent = `Lỗi kết nối: ${err.message}`;
+        setConnState("err", "Offline");
+      }
+    },
+  });
+
+  const openGalBtn = el("button", {
+    type: "button",
+    className: "menu_button",
+    text: "Mở Gallery",
+    "data-anima-action": "open-gallery",
+  });
+
+  const openJobsBtn = el("button", {
+    type: "button",
+    className: "menu_button",
+    text: "Mở Hàng đợi (Jobs)",
+    "data-anima-action": "open-jobs",
+  });
+
+  // --- Section 2: Model & Display ---
+  const ckptShort = (name) => name.replace(/\.safetensors$/i, "").slice(0, 18);
+  const modelBadge = el("span", {
+    className: "anima-accordion-badge",
+    text: ckptShort(settings.active_checkpoint),
+  });
+
+  const ckptSelect = el(
+    "select",
+    {
+      className: "text_pole",
+      onChange: () => {
+        settings.active_checkpoint = ckptSelect.value;
+        modelBadge.textContent = ckptShort(settings.active_checkpoint);
+        saveSettings();
+      },
+    },
+    CHECKPOINTS.map((name) =>
+      el("option", {
+        value: name,
+        text: name,
+        selected: settings.active_checkpoint === name,
+      }),
+    ),
+  );
+
+  const negInput = el("textarea", {
+    className: "text_pole",
+    rows: "2",
+    onChange: () => {
+      settings.default_negative_prompt = negInput.value.trim();
+      saveSettings();
+    },
+  });
+  negInput.value = settings.default_negative_prompt;
+
+  const globalHideCheckbox = el("input", {
+    type: "checkbox",
+    checked: Boolean(settings.global_hide_images),
+    onChange: () => {
+      settings.global_hide_images = globalHideCheckbox.checked;
+      saveSettings();
+      decorateAllMessages();
+    },
+  });
+
+  // --- Section 3: Multi-Workflow Manager ---
+  const wfBadge = el("span", {
+    className: "anima-accordion-badge",
+    text: "Đang tải...",
+  });
+  const wfListHost = el("div", { className: "anima-char-section" });
+  const wfAddForm = el("div", {
+    className: "anima-wf-add-form",
+    hidden: true,
+  });
+
+  const buildWfAddForm = () => {
+    wfAddForm.textContent = "";
+    const list = getWorkflowList();
+    const idInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      placeholder: "vd: minimax_h3_edit",
+    });
+    const nameInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      placeholder: "vd: MiniMax H3 Edit",
+    });
+    const shortInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      placeholder: "vd: H3 Edit",
+    });
+    const catSelect = makeSelectFromPairs(WF_CATEGORIES, "t2i");
+    const familySelect = makeSelectFromPairs(WF_MODEL_FAMILIES, "anima");
+    const sizeModeSelect = makeSelectFromPairs(WF_SIZE_MODES, "wh");
+    const cloneSelect = el(
+      "select",
+      { className: "text_pole" },
+      [
+        el("option", { value: "", text: "(Tạo mới trống)", selected: true }),
+        ...list.map((w) =>
+          el("option", { value: w.id, text: `${w.name || w.id} (${w.id})` }),
+        ),
+      ],
+    );
+    const addStatus = el("div", { className: "anima-status", text: "" });
+
+    const createBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn anima-primary",
+      text: "Tạo Workflow",
+      onClick: async () => {
+        const cleanId = slugify(idInput.value.trim() || nameInput.value.trim());
+        if (!cleanId) {
+          addStatus.className = "anima-status is-err";
+          addStatus.textContent = "Vui lòng nhập ID workflow hợp lệ.";
+          return;
+        }
+        try {
+          const cloneId = cloneSelect.value;
+          const source = cloneId ? list.find((w) => w.id === cloneId) : null;
+          const body = source
+            ? {
+                ...deepClone(source),
+                id: cleanId,
+                name: nameInput.value.trim() || `${source.name || source.id} Copy`,
+                short_label:
+                  shortInput.value.trim() || source.short_label || cleanId,
+                category: catSelect.value || source.category || "t2i",
+                model_family:
+                  familySelect.value || source.model_family || "anima",
+                size_mode: sizeModeSelect.value || source.size_mode || "wh",
+              }
+            : {
+                id: cleanId,
+                name: nameInput.value.trim() || cleanId,
+                short_label: shortInput.value.trim() || cleanId.slice(0, 12),
+                category: catSelect.value,
+                model_family: familySelect.value,
+                size_mode: sizeModeSelect.value,
+                enabled: true,
+              };
+          delete body.nodes_summary;
+          delete body.exists;
+          delete body.node_count;
+          await createWorkflow(body);
+          wfAddForm.hidden = true;
+          showToast(`Đã tạo workflow "${cleanId}".`, "ok");
+          await loadWorkflowsPanel(false);
+        } catch (err) {
+          addStatus.className = "anima-status is-err";
+          addStatus.textContent = `Lỗi tạo workflow: ${err.message}`;
+        }
+      },
+    });
+
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn",
+      text: "Hủy",
+      onClick: () => {
+        wfAddForm.hidden = true;
+      },
+    });
+
+    wfAddForm.appendChild(
+      el("div", { className: "anima-row-2" }, [
+        makeField("ID (slug)", idInput),
+        makeField("Tên hiển thị", nameInput),
+      ]),
+    );
+    wfAddForm.appendChild(
+      el("div", { className: "anima-row-2" }, [
+        makeField("Short Label", shortInput),
+        makeField("Category", catSelect),
+      ]),
+    );
+    wfAddForm.appendChild(
+      el("div", { className: "anima-row-2" }, [
+        makeField("Model Family", familySelect),
+        makeField("Size Mode", sizeModeSelect),
+      ]),
+    );
+    wfAddForm.appendChild(makeField("Clone từ workflow có sẵn", cloneSelect));
+    wfAddForm.appendChild(
+      el("div", { className: "anima-bar-actions" }, [createBtn, cancelBtn]),
+    );
+    wfAddForm.appendChild(addStatus);
+  };
+
+  const buildWorkflowCard = (wf) => {
+    const id = wf.id;
+    let nodesSummary = wf.nodes_summary || {};
+    let currentNodeMap = deepClone(wf.node_map || {});
+    let outputNodes = Array.isArray(wf.output_nodes)
+      ? deepClone(wf.output_nodes)
+      : Array.isArray(currentNodeMap.output_nodes)
+        ? deepClone(currentNodeMap.output_nodes)
+        : [];
+    let extraParams = Array.isArray(wf.extra_params)
+      ? deepClone(wf.extra_params)
+      : Array.isArray(currentNodeMap.extra_params)
+        ? deepClone(currentNodeMap.extra_params)
+        : [];
+    let rawMode = false;
+
+    const caps = wf.capabilities || {};
+    const promptCfg = wf.prompt || {};
+    const routingCfg = wf.routing || {};
+    const defaultsCfg = wf.defaults || {};
+
+    const validDot = el("span", {
+      className: "anima-status-dot",
+      title: "Chưa validate node_map",
+    });
+    const nodeCountBadge = el("span", {
+      className: `anima-accordion-badge${wf.exists ? " is-ok" : ""}`,
+      text: wf.exists ? `${wf.node_count || 0} nodes` : "Chưa nạp",
+    });
+    const shortBadge = el("span", {
+      className: "anima-wf-pill",
+      text: wf.short_label || id,
+    });
+    if (wf.badge_color) {
+      shortBadge.style.borderColor = wf.badge_color;
+      shortBadge.style.color = wf.badge_color;
+    }
+
+    const statusWf = el("div", { className: "anima-status", text: "" });
+    const validationBox = el("div", { hidden: true });
+
+    // Basic metadata
+    const enabledCb = el("input", {
+      type: "checkbox",
+      checked: wf.enabled !== false,
+    });
+    const nameInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      value: wf.name || id,
+    });
+    const shortInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      value: wf.short_label || id,
+    });
+    const colorInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      placeholder: "#4a9eff",
+      value: wf.badge_color || "#4a9eff",
+    });
+    const categorySelect = makeSelectFromPairs(
+      WF_CATEGORIES,
+      wf.category || "t2i",
+    );
+    const familySelect = makeSelectFromPairs(
+      WF_MODEL_FAMILIES,
+      wf.model_family || "anima",
+    );
+    const sizeModeSelect = makeSelectFromPairs(
+      WF_SIZE_MODES,
+      wf.size_mode || "wh",
+    );
+
+    // Prompt config
+    const promptFormatSelect = makeSelectFromPairs(
+      WF_PROMPT_FORMATS,
+      promptCfg.format || "tags",
+    );
+    const guideKeyInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      placeholder: "vd: t2i_guide_text",
+      value: promptCfg.guide_key || "",
+    });
+    const tagLimitInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      min: "0",
+      max: "500",
+      value: String(promptCfg.tag_limit ?? 48),
+    });
+
+    // Routing config
+    const autoRouteCb = el("input", {
+      type: "checkbox",
+      checked: routingCfg.auto_route !== false,
+    });
+    const priorityInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      value: String(routingCfg.priority ?? 0),
+    });
+    const ruleInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      placeholder: "fallback / has_ref_max_2_chars / ...",
+      value: routingCfg.rule || routingCfg.condition || "",
+    });
+
+    // Capabilities
+    const capNegCb = el("input", {
+      type: "checkbox",
+      checked: caps.supports_negative_prompt !== false,
+    });
+    const capCfgCb = el("input", {
+      type: "checkbox",
+      checked: caps.supports_cfg !== false,
+    });
+    const capRefsCb = el("input", {
+      type: "checkbox",
+      checked: Boolean(caps.supports_refs),
+    });
+    const maxRefsInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      min: "0",
+      max: "8",
+      value: String(caps.max_refs ?? 0),
+    });
+    const capInitCb = el("input", {
+      type: "checkbox",
+      checked: Boolean(caps.supports_init_image),
+    });
+    const capSnapRefCb = el("input", {
+      type: "checkbox",
+      checked: Boolean(caps.supports_snapref || caps.supports_snapref_controls),
+    });
+    const capAiPromptCb = el("input", {
+      type: "checkbox",
+      checked: caps.requires_ai_prompt !== false,
+    });
+
+    // Defaults
+    const defWidthInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      value: String(defaultsCfg.width ?? 832),
+    });
+    const defHeightInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      value: String(defaultsCfg.height ?? 1216),
+    });
+    const testWidthInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      value: String(defaultsCfg.test_width ?? 512),
+    });
+    const testHeightInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      value: String(defaultsCfg.test_height ?? 320),
+    });
+    const defArInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      value: defaultsCfg.aspect_ratio || "2:3 (Portrait)",
+    });
+    const defMpInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      step: "0.1",
+      value: String(defaultsCfg.megapixels ?? 1.0),
+    });
+    const testMpInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      step: "0.1",
+      value: String(defaultsCfg.test_megapixels ?? 0.5),
+    });
+    const defStepsInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      value: String(defaultsCfg.steps ?? 30),
+    });
+    const testStepsInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      value: String(defaultsCfg.test_steps ?? 12),
+    });
+    const defCfgInput = el("input", {
+      type: "number",
+      className: "text_pole",
+      step: "0.1",
+      value: String(defaultsCfg.cfg ?? 4.0),
+    });
+    const defSamplerInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      value: defaultsCfg.sampler || "hybrid",
+    });
+    const defSchedulerInput = el("input", {
+      type: "text",
+      className: "text_pole",
+      value: defaultsCfg.scheduler || "beta",
+    });
+
+    // Visual Node Mapper + Raw JSON
+    const mapperBox = el("div", { className: "anima-node-mapper" });
+    const rawMapArea = el("textarea", {
+      className: "text_pole anima-mono",
+      rows: "8",
+      hidden: true,
+    });
+
+    const renderOutputNodesEditor = () => {
+      const wrap = el("div", { className: "anima-char-section" });
+      wrap.appendChild(
+        el("div", { className: "anima-section-header" }, [
+          el("strong", { text: "Output Nodes" }),
+          el("button", {
+            type: "button",
+            className: "anima-mini-btn",
+            text: "+ Thêm Output",
+            onClick: () => {
+              outputNodes.push({ node_id: "", label: "" });
+              renderVisualMapper();
+            },
+          }),
+        ]),
+      );
+      if (outputNodes.length === 0) {
+        wrap.appendChild(
+          el("span", {
+            className: "anima-muted",
+            text: "Tự động lấy node có images nếu để trống.",
+          }),
+        );
+      } else {
+        outputNodes.forEach((outItem, idx) => {
+          const nidSel = el(
+            "select",
+            {
+              className: "text_pole",
+              onChange: () => {
+                outputNodes[idx].node_id = nidSel.value;
+              },
+            },
+            buildNodeIdOptions(nodesSummary, outItem.node_id),
+          );
+          const lblInput = el("input", {
+            type: "text",
+            className: "text_pole",
+            placeholder: "Nhãn (vd: Final)",
+            value: outItem.label || "",
+            onChange: () => {
+              outputNodes[idx].label = lblInput.value.trim();
+            },
+          });
+          wrap.appendChild(
+            el("div", { className: "anima-wf-mapper-row" }, [
+              el("span", { className: "anima-muted", text: `#${idx + 1}` }),
+              nidSel,
+              lblInput,
+              el("button", {
+                type: "button",
+                className: "anima-mini-btn anima-danger",
+                text: "×",
+                title: "Xóa output node",
+                onClick: () => {
+                  outputNodes.splice(idx, 1);
+                  renderVisualMapper();
+                },
+              }),
+            ]),
+          );
+        });
+      }
+      return wrap;
+    };
+
+    const renderExtraParamsEditor = () => {
+      const wrap = el("div", { className: "anima-char-section" });
+      wrap.appendChild(
+        el("div", { className: "anima-section-header" }, [
+          el("strong", { text: "Extra Params" }),
+          el("button", {
+            type: "button",
+            className: "anima-mini-btn",
+            text: "+ Thêm Param",
+            onClick: () => {
+              extraParams.push({
+                key: "",
+                label: "",
+                type: "text",
+                default: "",
+                node_id: "",
+                input_key: "",
+              });
+              renderVisualMapper();
+            },
+          }),
+        ]),
+      );
+      if (extraParams.length === 0) {
+        wrap.appendChild(
+          el("span", { className: "anima-muted", text: "Chưa có extra param." }),
+        );
+      } else {
+        extraParams.forEach((param, idx) => {
+          const keyIn = el("input", {
+            type: "text",
+            className: "text_pole",
+            placeholder: "key",
+            value: param.key || "",
+            onChange: () => {
+              extraParams[idx].key = keyIn.value.trim();
+            },
+          });
+          const labelIn = el("input", {
+            type: "text",
+            className: "text_pole",
+            placeholder: "label",
+            value: param.label || "",
+            onChange: () => {
+              extraParams[idx].label = labelIn.value.trim();
+            },
+          });
+          const typeSel = el(
+            "select",
+            {
+              className: "text_pole",
+              onChange: () => {
+                extraParams[idx].type = typeSel.value;
+              },
+            },
+            EXTRA_PARAM_TYPES.map((t) =>
+              el("option", {
+                value: t,
+                text: t,
+                selected: (param.type || "text") === t,
+              }),
+            ),
+          );
+          const defIn = el("input", {
+            type: "text",
+            className: "text_pole",
+            placeholder: "default",
+            value:
+              param.default === undefined || param.default === null
+                ? ""
+                : String(param.default),
+            onChange: () => {
+              const raw = defIn.value;
+              if (extraParams[idx].type === "number") {
+                extraParams[idx].default = Number(raw);
+              } else if (extraParams[idx].type === "boolean") {
+                extraParams[idx].default = raw === "true" || raw === "1";
+              } else {
+                extraParams[idx].default = raw;
+              }
+            },
+          });
+          const keySel = el("select", {
+            className: "text_pole",
+            onChange: () => {
+              extraParams[idx].input_key = keySel.value;
+            },
+          });
+          const nidSel = el(
+            "select",
+            {
+              className: "text_pole",
+              onChange: () => {
+                extraParams[idx].node_id = nidSel.value;
+                keySel.textContent = "";
+                buildInputKeyOptions(
+                  nodesSummary,
+                  nidSel.value,
+                  extraParams[idx].input_key,
+                ).forEach((o) => keySel.appendChild(o));
+              },
+            },
+            buildNodeIdOptions(nodesSummary, param.node_id),
+          );
+          buildInputKeyOptions(
+            nodesSummary,
+            param.node_id,
+            param.input_key,
+          ).forEach((o) => keySel.appendChild(o));
+
+          wrap.appendChild(
+            el("div", { className: "anima-char-editor" }, [
+              el("div", { className: "anima-row-2" }, [
+                makeField("Key", keyIn),
+                makeField("Label", labelIn),
+              ]),
+              el("div", { className: "anima-row-2" }, [
+                makeField("Type", typeSel),
+                makeField("Default", defIn),
+              ]),
+              el("div", { className: "anima-wf-mapper-row" }, [
+                el("span", { className: "anima-muted", text: "Target" }),
+                nidSel,
+                keySel,
+                el("button", {
+                  type: "button",
+                  className: "anima-mini-btn anima-danger",
+                  text: "×",
+                  onClick: () => {
+                    extraParams.splice(idx, 1);
+                    renderVisualMapper();
+                  },
+                }),
+              ]),
+            ]),
+          );
+        });
+      }
+      return wrap;
+    };
+
+    const renderVisualMapper = () => {
+      mapperBox.textContent = "";
+      for (const [slotKey, slotLabel] of CORE_NODE_MAP_SLOTS) {
+        const entry =
+          currentNodeMap[slotKey] && typeof currentNodeMap[slotKey] === "object"
+            ? currentNodeMap[slotKey]
+            : { node_id: "", input_key: "" };
+        const keySel = el("select", {
+          className: "text_pole",
+          onChange: () => {
+            currentNodeMap[slotKey] = {
+              node_id: nidSel.value,
+              input_key: keySel.value,
+            };
+          },
+        });
+        const nidSel = el(
+          "select",
+          {
+            className: "text_pole",
+            onChange: () => {
+              const nid = nidSel.value;
+              const prevKey = currentNodeMap[slotKey]?.input_key || "";
+              const available = getOwnInputKeys(nodesSummary, nid);
+              const nextKey = available.includes(prevKey)
+                ? prevKey
+                : available[0] || "";
+              currentNodeMap[slotKey] = { node_id: nid, input_key: nextKey };
+              keySel.textContent = "";
+              buildInputKeyOptions(nodesSummary, nid, nextKey).forEach((o) =>
+                keySel.appendChild(o),
+              );
+            },
+          },
+          buildNodeIdOptions(nodesSummary, entry.node_id),
+        );
+        buildInputKeyOptions(
+          nodesSummary,
+          entry.node_id,
+          entry.input_key,
+        ).forEach((o) => keySel.appendChild(o));
+
+        mapperBox.appendChild(
+          el("div", { className: "anima-wf-mapper-row" }, [
+            el("label", { className: "anima-muted", text: slotLabel }),
+            nidSel,
+            keySel,
+          ]),
+        );
+      }
+      mapperBox.appendChild(el("hr", { className: "anima-divider" }));
+      mapperBox.appendChild(renderOutputNodesEditor());
+      mapperBox.appendChild(el("hr", { className: "anima-divider" }));
+      mapperBox.appendChild(renderExtraParamsEditor());
+    };
+
+    const syncNodeMapFromUi = () => {
+      if (rawMode) {
+        const parsed = JSON.parse(rawMapArea.value || "{}");
+        currentNodeMap = parsed;
+        if (Array.isArray(parsed.output_nodes)) outputNodes = parsed.output_nodes;
+        if (Array.isArray(parsed.extra_params)) extraParams = parsed.extra_params;
+      } else {
+        currentNodeMap.output_nodes = outputNodes.filter((o) => o?.node_id);
+        currentNodeMap.extra_params = extraParams.filter((p) => p?.key);
+      }
+      return currentNodeMap;
+    };
+
+    const fileInput = el("input", {
+      type: "file",
+      accept: ".json,application/json",
+      onChange: async () => {
+        const f = fileInput.files?.[0];
+        fileInput.value = "";
+        if (!f) return;
+        try {
+          const parsed = JSON.parse(await f.text());
+          const data = await uploadWorkflowFile(id, { workflow_json: parsed });
+          nodesSummary = data.nodes_summary || {};
+          currentNodeMap = deepClone(data.node_map || {});
+          outputNodes = Array.isArray(currentNodeMap.output_nodes)
+            ? deepClone(currentNodeMap.output_nodes)
+            : [];
+          extraParams = Array.isArray(currentNodeMap.extra_params)
+            ? deepClone(currentNodeMap.extra_params)
+            : [];
+          rawMapArea.value = JSON.stringify(currentNodeMap, null, 2);
+          const removedNote =
+            data.removed_count > 0 ? ` (bỏ ${data.removed_count} node)` : "";
+          nodeCountBadge.textContent = `${data.node_count || 0} nodes`;
+          nodeCountBadge.className = "anima-accordion-badge is-ok";
+          statusWf.className = "anima-status is-ok";
+          statusWf.textContent = `Đã nạp ${f.name} (${data.node_count || 0} nodes${removedNote}) và tự gợi ý node_map.`;
+          renderVisualMapper();
+          showToast(`Đã nạp JSON cho ${id}.`, "ok");
+        } catch (err) {
+          statusWf.className = "anima-status is-err";
+          statusWf.textContent = `Lỗi upload JSON: ${err.message}`;
+        }
+      },
+    });
+
+    const saveWfBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn anima-primary",
+      text: "Lưu Workflow",
+      onClick: async () => {
+        try {
+          const nodeMap = syncNodeMapFromUi();
+          const cleanedOutputs = outputNodes.filter((o) => o?.node_id);
+          const cleanedExtras = extraParams.filter((p) => p?.key);
+          const payload = {
+            id,
+            name: nameInput.value.trim() || id,
+            short_label: shortInput.value.trim() || id,
+            badge_color: colorInput.value.trim() || "#4a9eff",
+            category: categorySelect.value,
+            model_family: familySelect.value,
+            size_mode: sizeModeSelect.value,
+            enabled: enabledCb.checked,
+            prompt: {
+              ...(wf.prompt || {}),
+              format: promptFormatSelect.value,
+              guide_key: guideKeyInput.value.trim(),
+              tag_limit: Math.max(0, Number(tagLimitInput.value) || 0),
+            },
+            routing: {
+              ...(wf.routing || {}),
+              auto_route: autoRouteCb.checked,
+              priority: Number(priorityInput.value) || 0,
+              rule: ruleInput.value.trim(),
+              condition: ruleInput.value.trim(),
+            },
+            capabilities: {
+              ...(wf.capabilities || {}),
+              supports_negative_prompt: capNegCb.checked,
+              supports_cfg: capCfgCb.checked,
+              supports_refs: capRefsCb.checked,
+              max_refs: Math.max(0, Number(maxRefsInput.value) || 0),
+              supports_init_image: capInitCb.checked,
+              supports_snapref: capSnapRefCb.checked,
+              supports_snapref_controls: capSnapRefCb.checked,
+              requires_ai_prompt: capAiPromptCb.checked,
+            },
+            defaults: {
+              ...(wf.defaults || {}),
+              width: Math.max(64, Number(defWidthInput.value) || 832),
+              height: Math.max(64, Number(defHeightInput.value) || 1216),
+              test_width: Math.max(64, Number(testWidthInput.value) || 512),
+              test_height: Math.max(64, Number(testHeightInput.value) || 320),
+              aspect_ratio: defArInput.value.trim() || "2:3 (Portrait)",
+              megapixels: Math.max(0.1, Number(defMpInput.value) || 1.0),
+              test_megapixels: Math.max(0.1, Number(testMpInput.value) || 0.5),
+              steps: Math.max(1, Number(defStepsInput.value) || 30),
+              test_steps: Math.max(1, Number(testStepsInput.value) || 12),
+              cfg: Number(defCfgInput.value) || 4.0,
+              sampler: defSamplerInput.value.trim() || "hybrid",
+              scheduler: defSchedulerInput.value.trim() || "beta",
+            },
+            output_nodes: cleanedOutputs,
+            extra_params: cleanedExtras,
+            node_map: nodeMap,
+          };
+          await updateWorkflow(id, payload);
+          shortBadge.textContent = payload.short_label;
+          if (payload.badge_color) {
+            shortBadge.style.borderColor = payload.badge_color;
+            shortBadge.style.color = payload.badge_color;
+          }
+          statusWf.className = "anima-status is-ok";
+          statusWf.textContent = "Đã lưu workflow và node_map.";
+          showToast(`Đã lưu workflow ${payload.name}.`, "ok");
+        } catch (err) {
+          statusWf.className = "anima-status is-err";
+          statusWf.textContent = `Lỗi lưu: ${err.message}`;
+        }
+      },
+    });
+
+    const validateBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn",
+      text: "Validate Map",
+      onClick: async () => {
+        try {
+          const res = await validateWorkflow(id);
+          validationBox.hidden = false;
+          validationBox.textContent = "";
+          if (res?.valid) {
+            validDot.className = "anima-status-dot is-ok";
+            validDot.title = "Node map hợp lệ";
+            validationBox.className = "anima-validation-ok";
+            validationBox.textContent = "✓ Node map hợp lệ — sẵn sàng chạy.";
+          } else {
+            const issues = Array.isArray(res?.issues) ? res.issues : [];
+            validDot.className = "anima-status-dot is-err";
+            validDot.title = `${issues.length} lỗi node_map`;
+            validationBox.className = "anima-validation-issues";
+            const ul = el("ul");
+            for (const issue of issues) {
+              ul.appendChild(
+                el("li", {
+                  text: issue?.field
+                    ? `${issue.field}: ${issue.message || issue}`
+                    : String(issue?.message || issue),
+                }),
+              );
+            }
+            validationBox.appendChild(ul);
+          }
+        } catch (err) {
+          validDot.className = "anima-status-dot is-err";
+          validationBox.hidden = false;
+          validationBox.className = "anima-validation-issues";
+          validationBox.textContent = `Lỗi validate: ${err.message}`;
+        }
+      },
+    });
+
+    const rawToggleBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn",
+      text: "Raw JSON",
+      onClick: () => {
+        if (!rawMode) {
+          currentNodeMap.output_nodes = outputNodes.filter((o) => o?.node_id);
+          currentNodeMap.extra_params = extraParams.filter((p) => p?.key);
+          rawMapArea.value = JSON.stringify(currentNodeMap, null, 2);
+          rawMode = true;
+          mapperBox.hidden = true;
+          rawMapArea.hidden = false;
+          rawToggleBtn.classList.add("is-active");
+        } else {
+          try {
+            const parsed = JSON.parse(rawMapArea.value || "{}");
+            currentNodeMap = parsed;
+            if (Array.isArray(parsed.output_nodes)) {
+              outputNodes = deepClone(parsed.output_nodes);
+            }
+            if (Array.isArray(parsed.extra_params)) {
+              extraParams = deepClone(parsed.extra_params);
+            }
+            rawMode = false;
+            rawMapArea.hidden = true;
+            mapperBox.hidden = false;
+            rawToggleBtn.classList.remove("is-active");
+            renderVisualMapper();
+          } catch (err) {
+            statusWf.className = "anima-status is-err";
+            statusWf.textContent = `JSON không hợp lệ: ${err.message}`;
+          }
+        }
+      },
+    });
+
+    const cloneBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn",
+      text: "Clone",
+      onClick: async () => {
+        const nextId = prompt("Nhập ID cho bản sao workflow:", `${id}_copy`);
+        if (!nextId) return;
+        const cleanId = slugify(nextId);
+        if (!cleanId) return;
+        try {
+          const cloneBody = sanitizeBackupWorkflowProfile(wf);
+          cloneBody.id = cleanId;
+          cloneBody.name = `${wf.name || id} (Copy)`;
+          await createWorkflow(cloneBody);
+          showToast(`Đã clone thành "${cleanId}".`, "ok");
+          await loadWorkflowsPanel(false);
+        } catch (err) {
+          statusWf.className = "anima-status is-err";
+          statusWf.textContent = `Lỗi clone: ${err.message}`;
+        }
+      },
+    });
+
+    const deleteBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn anima-danger",
+      text: "Xóa",
+      onClick: async () => {
+        if (!confirm(`Xóa workflow "${wf.name || id}" (${id})?`)) return;
+        try {
+          await deleteWorkflow(id);
+          showToast(`Đã xóa workflow "${id}".`, "ok");
+          await loadWorkflowsPanel(false);
+        } catch (err) {
+          statusWf.className = "anima-status is-err";
+          statusWf.textContent = `Lỗi xóa: ${err.message}`;
+        }
+      },
+    });
+
+    renderVisualMapper();
+
+    return el("details", { className: "anima-wf-card" }, [
+      el("summary", { className: "anima-wf-card-summary" }, [
+        el("span", { className: "anima-accordion-title-wrap" }, [
+          validDot,
+          shortBadge,
+          el("span", {
+            className: "anima-accordion-title",
+            text: wf.name || id,
+          }),
+        ]),
+        nodeCountBadge,
+      ]),
+      el("div", { className: "anima-wf-card-body" }, [
+        makeCheckboxRow(`Kích hoạt workflow (${id})`, enabledCb),
+        el("div", { className: "anima-row-2" }, [
+          makeField("Tên hiển thị", nameInput),
+          makeField("Short Label", shortInput),
+        ]),
+        el("div", { className: "anima-row-2" }, [
+          makeField("Badge Color", colorInput),
+          makeField("Category", categorySelect),
+        ]),
+        el("div", { className: "anima-row-2" }, [
+          makeField("Model Family", familySelect),
+          makeField("Size Mode", sizeModeSelect),
+        ]),
+        el("div", { className: "anima-row" }, [
+          makeField("Prompt Format", promptFormatSelect),
+          makeField("Guide Key", guideKeyInput),
+          makeField("Tag Limit", tagLimitInput),
+        ]),
+        el("div", { className: "anima-row" }, [
+          makeCheckboxRow("Auto-route", autoRouteCb),
+          makeField("Priority", priorityInput),
+          makeField("Rule / Condition", ruleInput),
+        ]),
+        el("hr", { className: "anima-divider" }),
+        el("strong", { text: "Capabilities" }),
+        el("div", { className: "anima-row-2" }, [
+          makeCheckboxRow("Negative Prompt", capNegCb),
+          makeCheckboxRow("Supports CFG", capCfgCb),
+          makeCheckboxRow("Supports Refs", capRefsCb),
+          makeField("Max Refs", maxRefsInput),
+          makeCheckboxRow("Init Image (Img2Img)", capInitCb),
+          makeCheckboxRow("SnapRef Controls", capSnapRefCb),
+          makeCheckboxRow("Requires AI Prompt", capAiPromptCb),
+        ]),
+        el("hr", { className: "anima-divider" }),
+        el("strong", { text: "Defaults" }),
+        el("div", { className: "anima-row-2" }, [
+          makeField("Width", defWidthInput),
+          makeField("Height", defHeightInput),
+          makeField("Test Width", testWidthInput),
+          makeField("Test Height", testHeightInput),
+        ]),
+        el("div", { className: "anima-row" }, [
+          makeField("Aspect Ratio", defArInput),
+          makeField("Megapixels", defMpInput),
+          makeField("Test MP", testMpInput),
+        ]),
+        el("div", { className: "anima-row-2" }, [
+          makeField("Steps", defStepsInput),
+          makeField("Test Steps", testStepsInput),
+          makeField("CFG", defCfgInput),
+          makeField("Sampler", defSamplerInput),
+          makeField("Scheduler", defSchedulerInput),
+        ]),
+        el("hr", { className: "anima-divider" }),
+        makeField("Nạp file ComfyUI Export (API) JSON", fileInput),
+        el("div", { className: "anima-section-header" }, [
+          el("strong", { text: "Node Map" }),
+          rawToggleBtn,
+        ]),
+        mapperBox,
+        rawMapArea,
+        el("div", { className: "anima-bar-actions" }, [
+          saveWfBtn,
+          validateBtn,
+          cloneBtn,
+          deleteBtn,
+        ]),
+        statusWf,
+        validationBox,
+      ]),
+    ]);
+  };
+
+  const loadWorkflowsPanel = async (shouldFetch = true) => {
+    wfListHost.textContent = "";
+    try {
+      if (shouldFetch) await refreshWorkflows();
+      const list = getWorkflowList();
+      const loadedCount = list.filter((w) => w?.exists).length;
+      wfBadge.textContent = `${loadedCount}/${list.length} loaded`;
+      wfBadge.className = `anima-accordion-badge${loadedCount > 0 ? " is-ok" : ""}`;
+      for (const wf of list) {
+        wfListHost.appendChild(buildWorkflowCard(wf));
+      }
+      if (!wfAddForm.hidden) buildWfAddForm();
+    } catch {
+      wfBadge.textContent = "Lỗi tải";
+      wfBadge.className = "anima-accordion-badge is-err";
+      wfListHost.appendChild(
+        el("span", {
+          className: "anima-muted",
+          text: "Không tải được danh sách workflow từ plugin.",
+        }),
+      );
+    }
+  };
+
+  const wfToolbar = el("div", { className: "anima-section-header" }, [
+    el("button", {
+      type: "button",
+      className: "anima-mini-btn anima-primary",
+      text: "+ Thêm Workflow",
+      onClick: () => {
+        wfAddForm.hidden = !wfAddForm.hidden;
+        if (!wfAddForm.hidden) buildWfAddForm();
+      },
+    }),
+    el("button", {
+      type: "button",
+      className: "anima-mini-btn",
+      text: "Làm mới",
+      onClick: () => loadWorkflowsPanel(true),
+    }),
+  ]);
+
+  // --- Section 4: LLM Pipeline & Guides ---
+  const llmBadge = el("span", { className: "anima-accordion-badge" });
+  const updateLlmBadge = () => {
+    const configured = [
+      settings.orchestrator_profile_id,
+      settings.worker_profile_id,
+    ].filter(Boolean).length;
+    llmBadge.textContent = `${configured}/2 profiles`;
+    llmBadge.className = `anima-accordion-badge${configured === 2 ? " is-ok" : ""}`;
+  };
+  updateLlmBadge();
+
+  const buildProfileOptions = (selectedId) => [
+    el("option", {
+      value: "",
+      text: "(Chưa chọn profile)",
+      selected: !selectedId,
+    }),
+    ...getConnectionProfiles().map((p) =>
+      el("option", {
+        value: p.id,
+        text: p.name || p.id,
+        selected: p.id === selectedId,
+      }),
+    ),
+  ];
+
+  const orchSelect = el(
+    "select",
+    {
+      className: "text_pole",
+      onChange: () => {
+        settings.orchestrator_profile_id = orchSelect.value;
+        updateLlmBadge();
+        saveSettings();
+      },
+    },
+    buildProfileOptions(settings.orchestrator_profile_id),
+  );
+
+  const workerSelect = el(
+    "select",
+    {
+      className: "text_pole",
+      onChange: () => {
+        settings.worker_profile_id = workerSelect.value;
+        updateLlmBadge();
+        saveSettings();
+      },
+    },
+    buildProfileOptions(settings.worker_profile_id),
+  );
+
+  const refreshProfilesBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "Làm mới Profile",
+    onClick: () => {
+      orchSelect.textContent = "";
+      workerSelect.textContent = "";
+      buildProfileOptions(settings.orchestrator_profile_id).forEach((o) =>
+        orchSelect.appendChild(o),
+      );
+      buildProfileOptions(settings.worker_profile_id).forEach((o) =>
+        workerSelect.appendChild(o),
+      );
+      showToast("Đã làm mới danh sách Connection Profile.", "ok");
+    },
+  });
+
+  const ctxWindowInput = el("input", {
+    type: "number",
+    className: "text_pole",
+    min: "0",
+    max: "20",
+    value: String(settings.context_window_messages),
+    onChange: () => {
+      settings.context_window_messages = Math.max(
+        0,
+        Math.min(20, Number(ctxWindowInput.value) || 0),
+      );
+      ctxWindowInput.value = String(settings.context_window_messages);
+      saveSettings();
+    },
+  });
+
+  const makeGuideControl = (labelText, settingKey) => {
+    const info = el("span", {
+      className: "anima-muted",
+      text: settings[settingKey]
+        ? `Đã lưu ${settings[settingKey].length} ký tự`
+        : "Chưa có nội dung",
+    });
+    const area = el("textarea", {
+      className: "text_pole",
+      rows: "3",
+      placeholder: "Paste nội dung hoặc nạp file .txt bên dưới",
+      onChange: () => {
+        settings[settingKey] = area.value;
+        info.textContent = area.value
+          ? `Đã lưu ${area.value.length} ký tự`
+          : "Chưa có nội dung";
+        saveSettings();
+      },
+    });
+    area.value = settings[settingKey] || "";
+    const fileBtn = el("input", {
+      type: "file",
+      accept: ".txt,.md,text/plain",
+      onChange: async () => {
+        const f = fileBtn.files?.[0];
+        fileBtn.value = "";
+        if (!f) return;
+        const text = await f.text();
+        area.value = text;
+        settings[settingKey] = text;
+        info.textContent = `Đã nạp ${f.name} (${text.length} ký tự)`;
+        saveSettings();
+      },
+    });
+    return el("div", { className: "anima-field" }, [
+      makeField(labelText, area),
+      makeField("Nạp từ file .txt", fileBtn),
+      info,
+    ]);
+  };
+
+  // Custom Guides Manager
+  const customGuidesHost = el("div", { className: "anima-char-section" });
+  const renderCustomGuides = () => {
+    customGuidesHost.textContent = "";
+    const guides = settings.custom_guides || {};
+    const keys = Object.keys(guides);
+    if (keys.length === 0) {
+      customGuidesHost.appendChild(
+        el("span", { className: "anima-muted", text: "Chưa có custom guide." }),
+      );
+      return;
+    }
+    for (const key of keys) {
+      const info = el("span", {
+        className: "anima-muted",
+        text: guides[key]
+          ? `Đã lưu ${String(guides[key]).length} ký tự`
+          : "Trống",
+      });
+      const area = el("textarea", {
+        className: "text_pole",
+        rows: "3",
+        placeholder: "Nội dung guide...",
+        onChange: () => {
+          settings.custom_guides[key] = area.value;
+          info.textContent = area.value
+            ? `Đã lưu ${area.value.length} ký tự`
+            : "Trống";
+          saveSettings();
+        },
+      });
+      area.value = String(guides[key] || "");
+      const fileBtn = el("input", {
+        type: "file",
+        accept: ".txt,.md,text/plain",
+        onChange: async () => {
+          const f = fileBtn.files?.[0];
+          fileBtn.value = "";
+          if (!f) return;
+          const text = await f.text();
+          area.value = text;
+          settings.custom_guides[key] = text;
+          info.textContent = `Đã nạp ${f.name} (${text.length} ký tự)`;
+          saveSettings();
+        },
+      });
+      customGuidesHost.appendChild(
+        el("div", { className: "anima-guide-card" }, [
+          el("div", { className: "anima-section-header" }, [
+            el("strong", { className: "anima-mono", text: key }),
+            el("button", {
+              type: "button",
+              className: "anima-mini-btn anima-danger",
+              text: "Xóa Guide",
+              onClick: () => {
+                if (!confirm(`Xóa custom guide "${key}"?`)) return;
+                delete settings.custom_guides[key];
+                saveSettings();
+                renderCustomGuides();
+              },
+            }),
+          ]),
+          area,
+          makeField("Nạp từ file .txt", fileBtn),
+          info,
+        ]),
+      );
+    }
+  };
+  renderCustomGuides();
+
+  const addGuideBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "+ Thêm Guide",
+    onClick: () => {
+      const rawKey = prompt(
+        "Nhập guide_key (slug, vd: minimax_h3_edit_guide):",
+        "",
+      );
+      if (!rawKey) return;
+      const key = slugify(rawKey);
+      if (!key) return;
+      if (!settings.custom_guides) settings.custom_guides = {};
+      if (settings.custom_guides[key] === undefined) {
+        settings.custom_guides[key] = "";
+        saveSettings();
+        renderCustomGuides();
+        showToast(`Đã thêm guide "${key}".`, "ok");
+      } else {
+        showToast(`Guide "${key}" đã tồn tại.`, "err");
+      }
+    },
+  });
+
+  // --- Section 5: Character Registry ---
+  const charBadge = el("span", {
+    className: "anima-accordion-badge",
+    text: `${settings.characters.length}`,
+  });
+  const charHost = el("div", { className: "anima-char-section" });
+  renderCharacterRegistry(charHost, (list) => {
+    charBadge.textContent = `${list.length}`;
+  });
+
+  // --- Section 6: Backup & Restore JSON ---
+  const backupStatus = el("div", { className: "anima-status", text: "" });
+  const importModeSelect = makeSelectFromPairs(
+    [
+      ["merge", "Merge (gộp vào cấu hình hiện tại)"],
+      ["replace", "Replace (ghi đè toàn bộ)"],
+    ],
+    "merge",
+  );
+
+  const exportBackupBtn = el("button", {
+    type: "button",
+    className: "menu_button anima-primary",
+    text: "Export Backup JSON",
+    onClick: async () => {
+      try {
+        await refreshWorkflows();
+        const wfProfiles = getWorkflowList()
+          .map(sanitizeBackupWorkflowProfile)
+          .filter(Boolean);
+        // Intentionally NEVER export CF Access Token or credentials!
+        const backup = {
+          version: EXT_VERSION,
+          exported_at: new Date().toISOString(),
+          characters: deepClone(settings.characters || []),
+          custom_guides: deepClone(settings.custom_guides || {}),
+          t2i_guide_text: settings.t2i_guide_text || "",
+          snapref_guide_text: settings.snapref_guide_text || "",
+          default_negative_prompt: settings.default_negative_prompt || "",
+          active_checkpoint: settings.active_checkpoint || "",
+          workflows: wfProfiles,
+        };
+        const blob = new Blob([JSON.stringify(backup, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = el("a", {
+          href: url,
+          download: `anima-image-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        });
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        backupStatus.className = "anima-status is-ok";
+        backupStatus.textContent = `Đã export ${wfProfiles.length} workflows, ${backup.characters.length} characters (không kèm credentials).`;
+        showToast("Đã tải file Backup JSON.", "ok");
+      } catch (err) {
+        backupStatus.className = "anima-status is-err";
+        backupStatus.textContent = `Export lỗi: ${err.message}`;
+      }
+    },
+  });
+
+  const importFileInput = el("input", {
+    type: "file",
+    accept: ".json,application/json",
+    onChange: async () => {
+      const f = importFileInput.files?.[0];
+      importFileInput.value = "";
+      if (!f) return;
+      const mode = importModeSelect.value || "merge";
+      try {
+        const data = JSON.parse(await f.text());
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          throw new Error("File JSON không hợp lệ (phải là object).");
+        }
+        const hasKnownKey = [
+          "characters",
+          "custom_guides",
+          "t2i_guide_text",
+          "snapref_guide_text",
+          "default_negative_prompt",
+          "active_checkpoint",
+          "workflows",
+        ].some((k) => Object.prototype.hasOwnProperty.call(data, k));
+        if (!hasKnownKey) {
+          throw new Error("Không tìm thấy trường backup Anima Image hợp lệ.");
+        }
+
+        if (Array.isArray(data.characters)) {
+          if (mode === "replace") {
+            settings.characters = deepClone(data.characters);
+          } else {
+            const byId = new Map(
+              (settings.characters || []).map((c) => [c.id, c]),
+            );
+            for (const ch of data.characters) {
+              if (ch?.id) byId.set(ch.id, ch);
+            }
+            settings.characters = Array.from(byId.values());
+          }
+          renderCharacterRegistry(charHost, (list) => {
+            charBadge.textContent = `${list.length}`;
+          });
+          charBadge.textContent = `${settings.characters.length}`;
+        }
+
+        if (
+          data.custom_guides &&
+          typeof data.custom_guides === "object" &&
+          !Array.isArray(data.custom_guides)
+        ) {
+          settings.custom_guides =
+            mode === "replace"
+              ? deepClone(data.custom_guides)
+              : { ...(settings.custom_guides || {}), ...data.custom_guides };
+          renderCustomGuides();
+        }
+
+        if (typeof data.t2i_guide_text === "string") {
+          settings.t2i_guide_text = data.t2i_guide_text;
+        }
+        if (typeof data.snapref_guide_text === "string") {
+          settings.snapref_guide_text = data.snapref_guide_text;
+        }
+        if (typeof data.default_negative_prompt === "string") {
+          settings.default_negative_prompt = data.default_negative_prompt;
+          negInput.value = data.default_negative_prompt;
+        }
+        if (
+          typeof data.active_checkpoint === "string" &&
+          CHECKPOINTS.includes(data.active_checkpoint)
+        ) {
+          settings.active_checkpoint = data.active_checkpoint;
+          ckptSelect.value = data.active_checkpoint;
+          modelBadge.textContent = ckptShort(settings.active_checkpoint);
+        }
+        saveSettings();
+
+        let wfImported = 0;
+        if (Array.isArray(data.workflows)) {
+          await refreshWorkflows();
+          const existingIds = new Set(getWorkflowList().map((w) => w.id));
+          for (const wf of data.workflows) {
+            const cleanWf = sanitizeBackupWorkflowProfile(wf);
+            if (!cleanWf) continue;
+            if (existingIds.has(cleanWf.id)) {
+              await updateWorkflow(cleanWf.id, cleanWf);
+            } else {
+              await createWorkflow(cleanWf);
+              existingIds.add(cleanWf.id);
+            }
+            wfImported++;
+          }
+          await loadWorkflowsPanel(true);
+        }
+
+        backupStatus.className = "anima-status is-ok";
+        backupStatus.textContent = `Đã restore (${mode}) từ ${f.name} · ${wfImported} workflows.`;
+        showToast("Restore Backup JSON thành công.", "ok");
+      } catch (err) {
+        backupStatus.className = "anima-status is-err";
+        backupStatus.textContent = `Import lỗi: ${err.message}`;
+      }
+    },
+  });
+
+  // --- Assemble Accordions ---
+  const connAccordion = makeAccordion(
+    "Kết nối ComfyUI & Cloudflare",
+    connBadge,
+    [
+      makeField("ComfyUI Target URL (Mock hoặc Colab)", urlInput),
+      makeField("CF-Access-Client-Id", cfIdInput),
+      makeField("CF-Access-Client-Secret", cfSecretInput),
+      makeField("Max Concurrent Jobs (1–4)", maxConcurrentInput),
+      makeCheckboxRow(
+        "Thông báo trình duyệt khi hoàn tất job (khi tab nền)",
+        notifCheckbox,
+      ),
+      el("div", { className: "anima-section-header" }, [cfBadge, clearCfBtn]),
+      el("div", { className: "anima-settings-actions" }, [
+        saveBtn,
+        testBtn,
+        openGalBtn,
+        openJobsBtn,
+      ]),
+      statusEl,
+    ],
+    true,
+  );
+  connAccordion.querySelector(".anima-accordion-title-wrap").prepend(connDot);
+
+  const modelAccordion = makeAccordion("Model & Hiển thị", modelBadge, [
+    makeField("Active Checkpoint", ckptSelect),
+    makeField("Default Negative Prompt", negInput),
+    makeCheckboxRow(
+      "Ẩn toàn bộ ảnh Anima trong khung chat",
+      globalHideCheckbox,
+    ),
+  ]);
+
+  const wfAccordion = makeAccordion(
+    "Multi-Workflow Manager",
+    wfBadge,
+    [wfToolbar, wfAddForm, wfListHost],
+  );
+
+  const llmAccordion = makeAccordion("LLM Pipeline & Guides", llmBadge, [
+    el("div", { className: "anima-section-header" }, [
+      el("span", { className: "anima-muted", text: "Connection Manager" }),
+      refreshProfilesBtn,
+    ]),
+    makeField("Orchestrator Profile (Tầng 1)", orchSelect),
+    makeField("Worker Profile (Tầng 3)", workerSelect),
+    makeField("Context Window (số tin liền trước)", ctxWindowInput),
+    makeGuideControl("T2I Guide (anima-t2i-en.txt)", "t2i_guide_text"),
+    makeGuideControl(
+      "SnapRef Guide (anima-snapref-en.txt)",
+      "snapref_guide_text",
+    ),
+    el("hr", { className: "anima-divider" }),
+    el("div", { className: "anima-section-header" }, [
+      el("strong", { text: "Custom Guides" }),
+      addGuideBtn,
+    ]),
+    customGuidesHost,
+  ]);
+
+  const charAccordion = makeAccordion("Character Registry", charBadge, [
+    charHost,
+  ]);
+
+  const backupAccordion = makeAccordion(
+    "Backup & Restore JSON",
+    el("span", { className: "anima-accordion-badge", text: "No secrets" }),
+    [
+      el("div", { className: "anima-muted", text: "Xuất/nhập characters, guides, defaults và workflow profiles + node_map (không bao giờ xuất CF Token)." }),
+      el("div", { className: "anima-backup-row" }, [exportBackupBtn]),
+      el("hr", { className: "anima-divider" }),
+      makeField("Chế độ Import", importModeSelect),
+      makeField("Chọn file Backup JSON", importFileInput),
+      backupStatus,
+    ],
+  );
+
+  host.appendChild(
+    el(
+      "div",
+      { id: "anima-image-settings", className: "extension_container" },
+      [
+        el("div", { className: "inline-drawer" }, [
+          el(
+            "div",
+            { className: "inline-drawer-toggle inline-drawer-header" },
+            [
+              el("b", { text: `Anima Image (v${EXT_VERSION})` }),
+              el("div", {
+                className:
+                  "inline-drawer-icon fa-solid fa-circle-chevron-down down",
+              }),
+            ],
+          ),
+          el("div", { className: "inline-drawer-content anima-settings-body" }, [
+            connAccordion,
+            modelAccordion,
+            wfAccordion,
+            llmAccordion,
+            charAccordion,
+            backupAccordion,
+          ]),
+        ]),
+      ],
+    ),
+  );
+
+  try {
+    const res = await fetch(`${PLUGIN_BASE}/config`, {
+      method: "GET",
+      headers: getAuthHeaders(false),
+    });
+    if (res.ok) {
+      const cfg = await res.json();
+      if (cfg?.target_url) urlInput.value = cfg.target_url;
+      if (cfg?.max_concurrent_jobs !== undefined) {
+        maxConcurrentInput.value = String(cfg.max_concurrent_jobs);
+      }
+      updateCfBadge(cfg);
+    } else if (res.status === 404) {
+      statusEl.className = "anima-status is-err";
+      statusEl.textContent =
+        "Chưa thấy /api/plugins/anima-bridge (kiểm tra plugins/ và enableServerPlugins).";
+      setConnState("err", "No Plugin");
+    }
+  } catch {
+    // Ignore if server not ready yet
+  }
+  loadWorkflowsPanel(true);
+}

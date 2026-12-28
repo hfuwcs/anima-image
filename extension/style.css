@@ -634,6 +634,22 @@ body.anima-modal-open {
     animation: animaFadeIn 160ms ease-out;
 }
 
+.anima-modal,
+.anima-modal *,
+.anima-lightbox,
+.anima-lightbox *,
+.anima-job-drawer,
+.anima-job-drawer * {
+    box-sizing: border-box;
+}
+
+.anima-modal,
+.anima-lightbox,
+.anima-job-drawer,
+.anima-settings-body {
+    color-scheme: dark;
+}
+
 .anima-modal {
     width: min(640px, 100%);
     max-height: 90vh;
@@ -685,6 +701,14 @@ body.anima-modal-open {
     flex-shrink: 0;
 }
 
+.anima-modal-header-actions .menu_button,
+.anima-modal-header-actions button {
+    width: auto !important;
+    white-space: nowrap !important;
+    flex-shrink: 0;
+    margin: 0 !important;
+}
+
 .anima-modal-body {
     padding: 14px 16px;
     display: flex;
@@ -694,6 +718,11 @@ body.anima-modal-open {
     overscroll-behavior: contain;
     flex: 1;
     min-height: 0;
+}
+
+.anima-modal-body > *,
+.anima-job-drawer-body > * {
+    flex-shrink: 0;
 }
 
 .anima-modal-footer {
@@ -721,16 +750,21 @@ body.anima-modal-open {
 
 .anima-snippet {
     font-size: 0.84em;
-    line-height: 1.45;
-    padding: 8px 12px;
+    line-height: 1.5;
+    padding: 9px 12px;
     border-radius: var(--anima-radius-sm);
     background: rgba(255, 255, 255, 0.04);
     border-left: 3px solid var(--anima-accent);
     color: var(--anima-text-muted);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    display: block;
+    max-height: 5.2em;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    flex-shrink: 0;
+}
+
+.anima-field-full {
+    grid-column: 1 / -1;
 }
 
 .anima-row {
@@ -767,6 +801,7 @@ body.anima-modal-open {
     align-items: center;
     gap: 6px;
     padding-bottom: 2px;
+    flex-shrink: 0;
 }
 
 .anima-tab {
@@ -1250,7 +1285,22 @@ body.anima-modal-open {
     }
 
     .anima-modal-header {
-        padding: 12px 14px;
+        padding: 10px 14px;
+        gap: 8px;
+    }
+
+    .anima-modal-title {
+        font-size: 0.94em;
+    }
+
+    .anima-modal-header-actions {
+        gap: 6px;
+    }
+
+    .anima-modal-header-actions .menu_button {
+        padding: 6px 10px !important;
+        min-height: 34px;
+        font-size: 0.82em;
     }
 
     .anima-modal-body {
@@ -1276,7 +1326,8 @@ body.anima-modal-open {
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
         scrollbar-width: none;
-        padding-bottom: 4px;
+        padding: 2px 0 4px;
+        min-height: 40px;
     }
 
     .anima-tabs::-webkit-scrollbar {
@@ -1313,6 +1364,10 @@ body.anima-modal-open {
     .anima-row {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
+    }
+
+    .anima-row-stack-mobile {
+        grid-template-columns: 1fr;
     }
 
     .anima-img-grid,
@@ -1367,8 +1422,11 @@ body.anima-modal-open {
     .anima-modal,
     .anima-lightbox-backdrop,
     .anima-lightbox,
+    .anima-job-drawer-backdrop,
+    .anima-job-drawer,
     .anima-toast,
-    .anima-progress-bar {
+    .anima-progress-bar,
+    .anima-spinner {
         animation: none !important;
     }
     .anima-img-card,
@@ -1376,7 +1434,526 @@ body.anima-modal-open {
     .anima-img-media-btn img,
     .anima-gallery-card img,
     .anima-mini-btn,
-    .anima-chip {
+    .anima-chip,
+    .anima-job-pill,
+    .anima-minimized-pill {
         transition: none !important;
+    }
+}
+
+/* ==========================================================================
+   Floating Job Pill & Minimized AI Pipeline Pill
+   ========================================================================== */
+@keyframes animaSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.anima-job-pill-wrap {
+    position: fixed;
+    right: 12px;
+    bottom: max(68px, calc(env(safe-area-inset-bottom) + 60px));
+    z-index: 19500;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.anima-job-pill,
+.anima-minimized-pill {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--anima-border-strong);
+    background: rgba(16, 22, 34, 0.9);
+    color: var(--anima-text);
+    font-size: 0.84em;
+    font-weight: 600;
+    backdrop-filter: blur(10px);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.05);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: transform var(--anima-transition), box-shadow var(--anima-transition), border-color var(--anima-transition);
+}
+
+.anima-job-pill:hover,
+.anima-minimized-pill:hover {
+    border-color: rgba(56, 189, 248, 0.65);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.56), 0 0 14px rgba(56, 189, 248, 0.28);
+    transform: translateY(-1px);
+}
+
+.anima-job-pill.is-active {
+    border-color: rgba(56, 189, 248, 0.55);
+}
+
+.anima-job-pill.has-error,
+.anima-job-pill-err {
+    border-color: rgba(248, 113, 113, 0.65);
+    color: #fee2e2;
+}
+
+.anima-job-pill.is-minimized,
+.anima-minimized-pill {
+    border-color: rgba(167, 139, 250, 0.6);
+    background: rgba(28, 22, 46, 0.92);
+    color: #ede9fe;
+}
+
+.anima-job-pill-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--anima-accent);
+    flex-shrink: 0;
+}
+
+.anima-job-pill-dot.is-error {
+    background: var(--anima-danger);
+    box-shadow: 0 0 8px rgba(248, 113, 113, 0.75);
+}
+
+.anima-spinner {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.22);
+    border-top-color: var(--anima-accent);
+    animation: animaSpin 0.8s linear infinite;
+    flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Job Queue Drawer
+   ========================================================================== */
+.anima-job-drawer-backdrop {
+    position: fixed !important;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    box-sizing: border-box;
+    z-index: 30500;
+    pointer-events: auto;
+    background: rgba(6, 9, 15, 0.74);
+    backdrop-filter: blur(5px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    overscroll-behavior: contain;
+    animation: animaFadeIn 160ms ease-out;
+}
+
+.anima-job-drawer {
+    width: min(620px, 100%);
+    max-height: 88vh;
+    max-height: 88dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: animaModalIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.anima-job-filter-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.02);
+    flex-shrink: 0;
+}
+
+.anima-job-drawer-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    flex: 1;
+    min-height: 0;
+}
+
+.anima-job-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--anima-radius-sm);
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.035);
+}
+
+.anima-job-card.is-running {
+    border-color: rgba(56, 189, 248, 0.5);
+    background: rgba(56, 189, 248, 0.06);
+}
+
+.anima-job-card.is-completed {
+    border-color: rgba(74, 222, 128, 0.35);
+}
+
+.anima-job-card.is-failed {
+    border-color: rgba(248, 113, 113, 0.45);
+    background: rgba(248, 113, 113, 0.06);
+}
+
+.anima-job-card-head,
+.anima-job-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 0.85em;
+}
+
+.anima-job-card-title {
+    font-weight: 600;
+    color: var(--anima-text);
+}
+
+.anima-job-elapsed {
+    margin-left: auto;
+    font-size: 0.78em;
+    color: var(--anima-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.anima-job-status,
+.anima-job-status-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.72em;
+    font-weight: 600;
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--anima-text-muted);
+    white-space: nowrap;
+}
+
+.anima-job-status.is-queued,
+.anima-job-status-badge.is-queued {
+    color: var(--anima-warn);
+    border-color: rgba(251, 191, 36, 0.45);
+    background: rgba(251, 191, 36, 0.12);
+}
+
+.anima-job-status.is-running,
+.anima-job-status-badge.is-running {
+    color: #bae6fd;
+    border-color: rgba(56, 189, 248, 0.55);
+    background: var(--anima-accent-soft);
+}
+
+.anima-job-status.is-completed,
+.anima-job-status-badge.is-completed {
+    color: var(--anima-ok);
+    border-color: rgba(74, 222, 128, 0.45);
+    background: rgba(74, 222, 128, 0.12);
+}
+
+.anima-job-status.is-failed,
+.anima-job-status-badge.is-failed {
+    color: var(--anima-danger);
+    border-color: rgba(248, 113, 113, 0.5);
+    background: var(--anima-danger-soft);
+}
+
+.anima-job-status.is-cancelled,
+.anima-job-status-badge.is-cancelled {
+    color: var(--anima-text-muted);
+    border-color: rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.07);
+}
+
+.anima-job-status.is-interrupted,
+.anima-job-status-badge.is-interrupted {
+    color: #fdba74;
+    border-color: rgba(251, 146, 60, 0.5);
+    background: rgba(251, 146, 60, 0.14);
+}
+
+.anima-job-error {
+    font-size: 0.8em;
+    color: #fecaca;
+    background: rgba(248, 113, 113, 0.12);
+    border-left: 2px solid var(--anima-danger);
+    padding: 6px 8px;
+    border-radius: 4px;
+    word-break: break-word;
+}
+
+.anima-job-actions,
+.anima-job-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+/* ==========================================================================
+   Multi-Workflow Manager & Visual Node Mapper
+   ========================================================================== */
+.anima-wf-add-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--anima-radius-md);
+    border: 1px dashed rgba(56, 189, 248, 0.5);
+    background: rgba(56, 189, 248, 0.05);
+}
+
+.anima-wf-card {
+    border: 1px solid var(--anima-border);
+    border-radius: var(--anima-radius-md);
+    background: rgba(0, 0, 0, 0.24);
+    overflow: hidden;
+}
+
+.anima-wf-card[open] {
+    border-color: var(--anima-border-strong);
+}
+
+.anima-wf-card-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 10px;
+    cursor: pointer;
+    user-select: none;
+    font-weight: 600;
+    font-size: 0.88em;
+    transition: background var(--anima-transition);
+}
+
+.anima-wf-card-summary::-webkit-details-marker {
+    display: none;
+}
+
+.anima-wf-card-summary:hover {
+    background: var(--anima-surface-hover);
+}
+
+.anima-wf-card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.anima-node-mapper {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.anima-wf-mapper-row {
+    display: grid;
+    grid-template-columns: minmax(96px, 0.9fr) minmax(110px, 1.3fr) minmax(90px, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+}
+
+.anima-wf-mapper-row > label {
+    font-size: 0.78em;
+    color: var(--anima-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.anima-validation-ok {
+    padding: 8px 10px;
+    border-radius: var(--anima-radius-sm);
+    border: 1px solid rgba(74, 222, 128, 0.45);
+    background: rgba(74, 222, 128, 0.12);
+    color: #bbf7d0;
+    font-size: 0.82em;
+    font-weight: 500;
+}
+
+.anima-validation-issues {
+    padding: 8px 10px;
+    border-radius: var(--anima-radius-sm);
+    border: 1px solid rgba(248, 113, 113, 0.5);
+    background: var(--anima-danger-soft);
+    color: #fecaca;
+    font-size: 0.82em;
+}
+
+.anima-validation-issues ul {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+/* Custom Guides & Backup */
+.anima-guide-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 10px;
+    border-radius: var(--anima-radius-sm);
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.anima-backup-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* ==========================================================================
+   Preview Modal Additions
+   ========================================================================== */
+.anima-cu-warn {
+    padding: 8px 10px;
+    border-radius: var(--anima-radius-sm);
+    border: 1px solid rgba(251, 191, 36, 0.5);
+    background: rgba(251, 191, 36, 0.12);
+    color: #fde68a;
+    font-size: 0.82em;
+    line-height: 1.4;
+}
+
+.anima-mode-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--anima-border);
+    background: rgba(0, 0, 0, 0.28);
+}
+
+.anima-wf-extras-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--anima-radius-md);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    background: rgba(56, 189, 248, 0.05);
+}
+
+.anima-init-image-box {
+    display: grid;
+    grid-template-columns: 76px 1fr;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: var(--anima-radius-sm);
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.anima-init-thumb,
+.anima-init-preview {
+    width: 76px;
+    height: 76px;
+    border-radius: 6px;
+    object-fit: cover;
+    background: rgba(0, 0, 0, 0.4);
+    border: 1px solid var(--anima-border);
+    display: block;
+}
+
+.anima-init-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+/* ==========================================================================
+   Lightbox Quick Actions & Gallery Load More
+   ========================================================================== */
+.anima-quick-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 0;
+    border-top: 1px solid var(--anima-border);
+}
+
+.anima-add-ref-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: var(--anima-radius-sm);
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.035);
+}
+
+.anima-send-wf-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.anima-load-more-wrap {
+    display: flex;
+    justify-content: center;
+    padding: 12px 0 4px;
+}
+
+/* Mobile adjustments for new components */
+@media (max-width: 640px) {
+    .anima-job-drawer-backdrop {
+        align-items: flex-end;
+        padding: 0;
+    }
+
+    .anima-job-drawer {
+        width: 100%;
+        max-height: 90vh;
+        max-height: 90dvh;
+        border-radius: 16px 16px 0 0;
+        border-left: none;
+        border-right: none;
+        border-bottom: none;
+        animation: animaSheetIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .anima-wf-mapper-row {
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .anima-wf-mapper-row > label {
+        grid-column: 1 / -1;
+    }
+
+    .anima-init-image-box {
+        grid-template-columns: 60px 1fr;
+    }
+
+    .anima-init-thumb,
+    .anima-init-preview {
+        width: 60px;
+        height: 60px;
     }
 }
