@@ -18,6 +18,7 @@ import {
   makeCheckboxRow,
   makeField,
   makeWfPill,
+  renderDebugInfoBox,
   showConfirmDialog,
   showToast,
   syncBodyScrollLock,
@@ -42,13 +43,15 @@ export function registerGalleryCallbacks({ onOpenPreviewModal } = {}) {
 
 export async function deleteMessageImage(mesId, item, mesEl = null) {
   if (!item) return false;
-  const confirmed = await showConfirmDialog({
-    title: "Xóa ảnh?",
-    message: "Xóa ảnh này khỏi tin nhắn VÀ xóa file PNG trên ổ cứng?",
-    confirmText: "Xóa ảnh",
-    danger: true,
-  });
-  if (!confirmed) return false;
+  if (getSettings().confirm_delete_image !== false) {
+    const confirmed = await showConfirmDialog({
+      title: "Xóa ảnh?",
+      message: "Xóa ảnh này khỏi tin nhắn VÀ xóa file PNG trên ổ cứng?",
+      confirmText: "Xóa ảnh",
+      danger: true,
+    });
+    if (!confirmed) return false;
+  }
 
   const ctx = getCtx();
   const msg = Number.isInteger(mesId) ? ctx?.chat?.[mesId] : null;
@@ -876,6 +879,17 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
       el("pre", {
         className: "anima-dryrun-box anima-lightbox-prompt",
         text: item.negative_prompt || "",
+      }),
+    );
+  }
+
+  if (getSettings().debug_mode) {
+    sideChildren.push(
+      renderDebugInfoBox({
+        title: "Debug · Models & LLM Responses",
+        debugInfo: item.debug_info || null,
+        checkpoint: item.checkpoint_name || "",
+        jobId: item.job_id || "",
       }),
     );
   }

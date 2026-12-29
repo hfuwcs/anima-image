@@ -1917,6 +1917,65 @@ body.anima-modal-open {
     flex-wrap: wrap;
 }
 
+.anima-ooc-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.anima-ooc-presets[hidden] {
+    display: none !important;
+}
+
+.anima-debug-box {
+    border: 1px dashed rgba(251, 191, 36, 0.45);
+    border-radius: var(--anima-radius-sm);
+    background: rgba(251, 191, 36, 0.05);
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.anima-debug-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 0.78em;
+    font-weight: 600;
+    color: #fde68a;
+}
+
+.anima-debug-summary::-webkit-details-marker {
+    display: none;
+}
+
+.anima-debug-summary:hover {
+    background: rgba(251, 191, 36, 0.1);
+}
+
+.anima-debug-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px;
+    border-top: 1px solid rgba(251, 191, 36, 0.2);
+}
+
+.anima-debug-meta {
+    font-size: 0.76em;
+    color: var(--anima-text-muted);
+    word-break: break-word;
+}
+
+.anima-debug-pre {
+    max-height: 150px;
+    font-size: 0.74em;
+}
+
 .anima-mode-toggle {
     display: inline-flex;
     align-items: center;

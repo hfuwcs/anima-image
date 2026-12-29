@@ -27,6 +27,24 @@ export const DEFAULT_NEGATIVE_PROMPT = [
   "3d, photorealistic, flat lighting, plain background",
 ].join(" ");
 
+export const DEFAULT_ORCHESTRATOR_NOTE_PRESETS = [
+  {
+    id: "preset_exact_props",
+    name: "Giữ đúng vật thể / phụ kiện",
+    text: "[OOC: Hãy mô tả chính xác màu sắc, kiểu dáng các phụ kiện và vật thể quan trọng được nhắc tới trong tin nhắn.]",
+  },
+  {
+    id: "preset_closeup_expression",
+    name: "Cận cảnh & biểu cảm",
+    text: "[OOC: Ưu tiên góc máy cận cảnh (close-up / cowboy shot), nhấn mạnh biểu cảm khuôn mặt và ánh mắt.]",
+  },
+  {
+    id: "preset_single_scene",
+    name: "Chỉ 1 cảnh chính",
+    text: "[OOC: Chỉ tạo đúng 1 cảnh tập trung vào khoảnh khắc chính, không tách thành nhiều cảnh.]",
+  },
+];
+
 export const SAMPLER_PRESETS = [
   {
     id: "hybrid",

@@ -105,6 +105,24 @@ export function getConnectionProfiles() {
   return Array.isArray(profiles) ? profiles : [];
 }
 
+function describeProfile(profileId) {
+  const p = getConnectionProfiles().find((x) => x.id === profileId);
+  if (!p) {
+    return {
+      profile_id: String(profileId || ""),
+      profile_name: "",
+      api: "",
+      model: "",
+    };
+  }
+  return {
+    profile_id: String(p.id || ""),
+    profile_name: String(p.name || p.id || ""),
+    api: String(p.api || ""),
+    model: String(p.model || p.custom_model || ""),
+  };
+}
+
 export function extractJsonObject(rawText) {
   const cleaned = String(rawText || "")
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
@@ -683,6 +701,8 @@ export async function runOrchestrator(mesId, signal, options = {}) {
   const profileId = settings.orchestrator_profile_id;
   const registry = settings.characters || [];
   const baseMessages = buildOrchestratorMessages(mesId, options);
+  const t0 = Date.now();
+  const profile = describeProfile(profileId);
 
   let lastError = "";
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -700,7 +720,15 @@ export async function runOrchestrator(mesId, signal, options = {}) {
     try {
       const parsed = extractJsonObject(raw);
       const validation = validateOrchestratorOutput(parsed, registry);
-      if (validation.ok) return { parsed, raw, attempts: attempt + 1 };
+      if (validation.ok) {
+        return {
+          parsed,
+          raw,
+          attempts: attempt + 1,
+          profile,
+          duration_ms: Date.now() - t0,
+        };
+      }
       lastError = validation.errors.join("; ");
     } catch (err) {
       lastError = err.message || String(err);
@@ -945,10 +973,13 @@ export function buildWorkerMessages(routedScene) {
 export async function runWorkerForScene(routedScene, signal) {
   const settings = getSettings();
   const profileId = settings.worker_profile_id;
+  const profile = describeProfile(profileId);
+  const t0 = Date.now();
   const wf = getWorkflowById(routedScene.workflow_type);
   const isAnima = isAnimaWorkflow(wf, routedScene.workflow_type);
   const messages = buildWorkerMessages(routedScene);
   const raw = await callProfileLLM(profileId, messages, signal);
+  const durationMs = Date.now() - t0;
   const parsed = parseWorkerOutput(
     raw,
     settings.active_checkpoint,
@@ -964,6 +995,8 @@ export async function runWorkerForScene(routedScene, signal) {
       ...parsed,
       stripped_style_conflicts: [],
       injected_style_tags: [],
+      profile,
+      duration_ms: durationMs,
       raw,
     };
   }
@@ -1000,6 +1033,8 @@ export async function runWorkerForScene(routedScene, signal) {
     injected_style_tags: routedScene.pinned_style_tags || [],
     tag_count: tagCount,
     over_limit: overLimit,
+    profile,
+    duration_ms: durationMs,
     raw,
   };
 }

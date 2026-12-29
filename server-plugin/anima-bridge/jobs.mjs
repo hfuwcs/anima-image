@@ -527,6 +527,7 @@ export function createJobManager({
         image_url: savedImages[0].image_url,
         filename: savedImages[0].filename,
         workflow_type: workflowType,
+        checkpoint_name: checkpointName || null,
         seed,
         width,
         height,
@@ -541,6 +542,7 @@ export function createJobManager({
         refs_used: uploadedRefs.map((r) => r.local_filename),
         positive_prompt: positivePrompt,
         negative_prompt: negativePrompt,
+        debug_info: body.debug_info || null,
         used_workflow_template: useTemplate,
         created_at: new Date().toISOString(),
       };

@@ -2,6 +2,7 @@ import {
   BUILTIN_WORKFLOW_FALLBACKS,
   CHECKPOINTS,
   DEFAULT_NEGATIVE_PROMPT,
+  DEFAULT_ORCHESTRATOR_NOTE_PRESETS,
   EXT_KEY,
   PLUGIN_BASE,
   SAMPLER_PRESETS,
@@ -72,6 +73,19 @@ export function getSettings() {
   if (typeof s.snapref_guide_text !== "string") s.snapref_guide_text = "";
   if (typeof s.orchestrator_custom_note !== "string")
     s.orchestrator_custom_note = "";
+  if (!Array.isArray(s.orchestrator_note_presets)) {
+    s.orchestrator_note_presets = DEFAULT_ORCHESTRATOR_NOTE_PRESETS.map((p) => ({
+      ...p,
+    }));
+  }
+  if (typeof s.confirm_run_ai !== "boolean") s.confirm_run_ai = true;
+  if (typeof s.auto_expand_ooc !== "boolean") s.auto_expand_ooc = false;
+  if (typeof s.auto_minimize_on_run_ai !== "boolean")
+    s.auto_minimize_on_run_ai = false;
+  if (typeof s.auto_save_drafts !== "boolean") s.auto_save_drafts = true;
+  if (typeof s.confirm_delete_image !== "boolean")
+    s.confirm_delete_image = true;
+  if (typeof s.debug_mode !== "boolean") s.debug_mode = false;
   if (
     !s.custom_guides ||
     typeof s.custom_guides !== "object" ||

@@ -7,7 +7,13 @@ import {
   getSettings,
   persistChat,
 } from "./context.js";
-import { el, makeWfPill, showToast, syncBodyScrollLock } from "./dom.js";
+import {
+  el,
+  makeWfPill,
+  renderDebugInfoBox,
+  showToast,
+  syncBodyScrollLock,
+} from "./dom.js";
 import {
   getJobsState,
   getMinimizedModal,
@@ -106,6 +112,11 @@ function buildAttachedItem(job, img) {
       result.negative_prompt ||
       payload.negative_prompt ||
       "",
+    checkpoint_name:
+      result.checkpoint_name || payload.checkpoint_name || "",
+    ...(result.debug_info || payload.debug_info
+      ? { debug_info: result.debug_info || payload.debug_info }
+      : {}),
   };
 }
 
@@ -783,6 +794,18 @@ export function openJobDrawer() {
             )
           : null;
 
+      const debugNode = getSettings().debug_mode
+        ? renderDebugInfoBox({
+            title: "Debug · Job Models & Responses",
+            debugInfo: job.result?.debug_info || job.payload?.debug_info || null,
+            checkpoint:
+              job.result?.checkpoint_name || job.payload?.checkpoint_name || "",
+            jobId: job.id || "",
+            promptId: job.prompt_id || job.result?.prompt_id || "",
+            usedTemplate: job.result?.used_workflow_template,
+          })
+        : null;
+
       const cardMain = el("div", { className: "anima-job-card-main" }, [
         el("div", { className: "anima-job-card-head" }, [
           makeWfPill(wfType),
@@ -804,6 +827,7 @@ export function openJobDrawer() {
             })
           : null,
         actions,
+        debugNode,
       ]);
 
       const card = el(

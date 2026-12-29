@@ -436,6 +436,60 @@ export async function mountSettingsPanel() {
     },
   });
 
+  const confirmRunAiCb = el("input", {
+    type: "checkbox",
+    checked: settings.confirm_run_ai !== false,
+    onChange: () => {
+      settings.confirm_run_ai = confirmRunAiCb.checked;
+      saveSettings();
+    },
+  });
+
+  const autoExpandOocCb = el("input", {
+    type: "checkbox",
+    checked: Boolean(settings.auto_expand_ooc),
+    onChange: () => {
+      settings.auto_expand_ooc = autoExpandOocCb.checked;
+      saveSettings();
+    },
+  });
+
+  const autoMinimizeRunAiCb = el("input", {
+    type: "checkbox",
+    checked: Boolean(settings.auto_minimize_on_run_ai),
+    onChange: () => {
+      settings.auto_minimize_on_run_ai = autoMinimizeRunAiCb.checked;
+      saveSettings();
+    },
+  });
+
+  const autoSaveDraftsCb = el("input", {
+    type: "checkbox",
+    checked: settings.auto_save_drafts !== false,
+    onChange: () => {
+      settings.auto_save_drafts = autoSaveDraftsCb.checked;
+      saveSettings();
+    },
+  });
+
+  const confirmDeleteImgCb = el("input", {
+    type: "checkbox",
+    checked: settings.confirm_delete_image !== false,
+    onChange: () => {
+      settings.confirm_delete_image = confirmDeleteImgCb.checked;
+      saveSettings();
+    },
+  });
+
+  const debugModeCb = el("input", {
+    type: "checkbox",
+    checked: Boolean(settings.debug_mode),
+    onChange: () => {
+      settings.debug_mode = debugModeCb.checked;
+      saveSettings();
+    },
+  });
+
   // --- Section 3: Multi-Workflow Manager ---
   const wfBadge = el("span", {
     className: "anima-accordion-badge",
@@ -1689,6 +1743,110 @@ export async function mountSettingsPanel() {
   });
   orchNoteInput.value = settings.orchestrator_custom_note || "";
 
+  // Orchestrator OOC Note Presets Manager
+  const orchPresetsHost = el("div", { className: "anima-char-section" });
+  const renderOrchPresetsSettings = () => {
+    orchPresetsHost.textContent = "";
+    const presets = Array.isArray(settings.orchestrator_note_presets)
+      ? settings.orchestrator_note_presets
+      : [];
+    if (presets.length === 0) {
+      orchPresetsHost.appendChild(
+        el("span", {
+          className: "anima-muted",
+          text: "Chưa có preset lời nhắc nào.",
+        }),
+      );
+      return;
+    }
+    presets.forEach((preset, idx) => {
+      const area = el("textarea", {
+        className: "text_pole",
+        rows: "2",
+        placeholder: "Nội dung lời nhắc OOC cho Điều phối...",
+        onChange: () => {
+          preset.text = area.value.trim();
+          saveSettings();
+        },
+      });
+      area.value = String(preset.text || "");
+      orchPresetsHost.appendChild(
+        el("div", { className: "anima-guide-card" }, [
+          el("div", { className: "anima-section-header" }, [
+            el("strong", { text: preset.name || `Preset #${idx + 1}` }),
+            el("div", { className: "anima-bar-actions" }, [
+              el("button", {
+                type: "button",
+                className: "anima-mini-btn",
+                text: "Đổi tên",
+                onClick: async () => {
+                  const nextName = await showPromptDialog({
+                    title: "Đổi tên Preset",
+                    defaultValue: preset.name || "",
+                    placeholder: "VD: Mô tả A",
+                    confirmText: "Lưu",
+                  });
+                  const clean = String(nextName || "").trim();
+                  if (!clean) return;
+                  preset.name = clean;
+                  saveSettings();
+                  renderOrchPresetsSettings();
+                  showToast(`Đã đổi tên preset thành "${clean}".`, "ok");
+                },
+              }),
+              el("button", {
+                type: "button",
+                className: "anima-mini-btn anima-danger",
+                text: "Xóa",
+                onClick: async () => {
+                  const ok = await showConfirmDialog({
+                    title: "Xóa Preset?",
+                    message: `Xóa preset "${preset.name || idx + 1}"?`,
+                    confirmText: "Xóa",
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  settings.orchestrator_note_presets.splice(idx, 1);
+                  saveSettings();
+                  renderOrchPresetsSettings();
+                },
+              }),
+            ]),
+          ]),
+          area,
+        ]),
+      );
+    });
+  };
+  renderOrchPresetsSettings();
+
+  const addOrchPresetBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "+ Thêm Preset",
+    onClick: async () => {
+      const rawName = await showPromptDialog({
+        title: "Thêm Preset Lời nhắc Điều phối",
+        message: "Nhập tên ngắn gọn cho preset (vd: Mô tả A):",
+        placeholder: "Mô tả A",
+        confirmText: "Thêm Preset",
+      });
+      const name = String(rawName || "").trim();
+      if (!name) return;
+      if (!Array.isArray(settings.orchestrator_note_presets)) {
+        settings.orchestrator_note_presets = [];
+      }
+      settings.orchestrator_note_presets.push({
+        id: `ooc_${slugify(name) || "preset"}_${Date.now().toString(36)}`,
+        name,
+        text: "",
+      });
+      saveSettings();
+      renderOrchPresetsSettings();
+      showToast(`Đã thêm preset "${name}".`, "ok");
+    },
+  });
+
   const makeGuideControl = (labelText, settingKey) => {
     const info = el("span", { className: "anima-muted" });
     const area = el("textarea", {
@@ -1889,6 +2047,17 @@ export async function mountSettingsPanel() {
           t2i_guide_text: settings.t2i_guide_text || "",
           snapref_guide_text: settings.snapref_guide_text || "",
           orchestrator_custom_note: settings.orchestrator_custom_note || "",
+          orchestrator_note_presets: deepClone(
+            settings.orchestrator_note_presets || [],
+          ),
+          ux_settings: {
+            confirm_run_ai: settings.confirm_run_ai !== false,
+            auto_expand_ooc: Boolean(settings.auto_expand_ooc),
+            auto_minimize_on_run_ai: Boolean(settings.auto_minimize_on_run_ai),
+            auto_save_drafts: settings.auto_save_drafts !== false,
+            confirm_delete_image: settings.confirm_delete_image !== false,
+            debug_mode: Boolean(settings.debug_mode),
+          },
           default_negative_prompt: settings.default_negative_prompt || "",
           active_checkpoint: settings.active_checkpoint || "",
           workflows: wfProfiles,
@@ -1934,6 +2103,8 @@ export async function mountSettingsPanel() {
           "t2i_guide_text",
           "snapref_guide_text",
           "orchestrator_custom_note",
+          "orchestrator_note_presets",
+          "ux_settings",
           "default_negative_prompt",
           "active_checkpoint",
           "workflows",
@@ -1983,6 +2154,54 @@ export async function mountSettingsPanel() {
         if (typeof data.orchestrator_custom_note === "string") {
           settings.orchestrator_custom_note = data.orchestrator_custom_note;
           orchNoteInput.value = data.orchestrator_custom_note;
+        }
+        if (Array.isArray(data.orchestrator_note_presets)) {
+          const cleanIncoming = data.orchestrator_note_presets
+            .filter((p) => p && typeof p === "object" && p.name)
+            .map((p) => ({
+              id: String(
+                p.id || `ooc_${slugify(p.name) || "preset"}_${Date.now().toString(36)}`,
+              ),
+              name: String(p.name).trim(),
+              text: String(p.text || "").trim(),
+            }));
+          if (mode === "replace") {
+            settings.orchestrator_note_presets = cleanIncoming;
+          } else {
+            const byId = new Map(
+              (settings.orchestrator_note_presets || []).map((p) => [p.id, p]),
+            );
+            for (const p of cleanIncoming) byId.set(p.id, p);
+            settings.orchestrator_note_presets = Array.from(byId.values());
+          }
+          renderOrchPresetsSettings();
+        }
+        if (data.ux_settings && typeof data.ux_settings === "object") {
+          const ux = data.ux_settings;
+          if (typeof ux.confirm_run_ai === "boolean") {
+            settings.confirm_run_ai = ux.confirm_run_ai;
+            confirmRunAiCb.checked = ux.confirm_run_ai;
+          }
+          if (typeof ux.auto_expand_ooc === "boolean") {
+            settings.auto_expand_ooc = ux.auto_expand_ooc;
+            autoExpandOocCb.checked = ux.auto_expand_ooc;
+          }
+          if (typeof ux.auto_minimize_on_run_ai === "boolean") {
+            settings.auto_minimize_on_run_ai = ux.auto_minimize_on_run_ai;
+            autoMinimizeRunAiCb.checked = ux.auto_minimize_on_run_ai;
+          }
+          if (typeof ux.auto_save_drafts === "boolean") {
+            settings.auto_save_drafts = ux.auto_save_drafts;
+            autoSaveDraftsCb.checked = ux.auto_save_drafts;
+          }
+          if (typeof ux.confirm_delete_image === "boolean") {
+            settings.confirm_delete_image = ux.confirm_delete_image;
+            confirmDeleteImgCb.checked = ux.confirm_delete_image;
+          }
+          if (typeof ux.debug_mode === "boolean") {
+            settings.debug_mode = ux.debug_mode;
+            debugModeCb.checked = ux.debug_mode;
+          }
         }
         if (typeof data.default_negative_prompt === "string") {
           settings.default_negative_prompt = data.default_negative_prompt;
@@ -2061,6 +2280,32 @@ export async function mountSettingsPanel() {
       "Ẩn toàn bộ ảnh Anima trong khung chat",
       globalHideCheckbox,
     ),
+    el("hr", { className: "anima-divider" }),
+    el("strong", { text: "Tùy chọn Trải nghiệm (UX)" }),
+    makeCheckboxRow(
+      "Hỏi xác nhận trước khi bấm Run AI (khi có bản nháp đang sửa)",
+      confirmRunAiCb,
+    ),
+    makeCheckboxRow(
+      "Luôn mở sẵn khung Lời nhắc Điều phối (OOC) trong Preview Modal",
+      autoExpandOocCb,
+    ),
+    makeCheckboxRow(
+      "Tự động thu nhỏ modal khi bấm Run AI để tiếp tục chat",
+      autoMinimizeRunAiCb,
+    ),
+    makeCheckboxRow(
+      "Tự động lưu tạm bản nháp cảnh khi đóng Preview Modal",
+      autoSaveDraftsCb,
+    ),
+    makeCheckboxRow(
+      "Hỏi xác nhận trước khi xóa ảnh (tin nhắn & ổ cứng)",
+      confirmDeleteImgCb,
+    ),
+    makeCheckboxRow(
+      "Chế độ Debug (lưu & hiển thị model LLM + raw response của từng job)",
+      debugModeCb,
+    ),
   ]);
 
   const wfAccordion = makeAccordion(
@@ -2082,6 +2327,12 @@ export async function mountSettingsPanel() {
       className: "anima-muted",
       text: "Tự động điền sẵn vào ô Lời nhắc kèm Điều phối trong Preview Modal (chỉ gửi cho Orchestrator Tầng 1).",
     }),
+    el("div", { className: "anima-section-header" }, [
+      el("strong", { text: "Presets Lời nhắc Điều phối" }),
+      addOrchPresetBtn,
+    ]),
+    orchPresetsHost,
+    el("hr", { className: "anima-divider" }),
     t2iGuideCtrl.node,
     snaprefGuideCtrl.node,
     el("hr", { className: "anima-divider" }),

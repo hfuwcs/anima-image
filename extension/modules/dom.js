@@ -330,3 +330,135 @@ export function showPromptDialog({
   });
 }
 
+function formatDebugProfile(profile) {
+  if (!profile || typeof profile !== "object") return "(không rõ)";
+  const parts = [];
+  if (profile.profile_name) parts.push(profile.profile_name);
+  if (profile.model) parts.push(profile.model);
+  if (profile.api) parts.push(`[${profile.api}]`);
+  return parts.length > 0 ? parts.join(" · ") : profile.profile_id || "(không rõ)";
+}
+
+export function renderDebugInfoBox({
+  title = "Debug · Models & LLM Responses",
+  debugInfo = null,
+  checkpoint = "",
+  jobId = "",
+  promptId = "",
+  usedTemplate = undefined,
+} = {}) {
+  const info = debugInfo && typeof debugInfo === "object" ? debugInfo : {};
+  const orch = info.orchestrator || null;
+  const worker = info.worker || null;
+  const resolvedCkpt = checkpoint || info.checkpoint_name || "";
+
+  const bodyChildren = [];
+  const metaParts = [];
+  if (jobId) metaParts.push(`Job: ${jobId}`);
+  if (promptId) metaParts.push(`PromptID: ${promptId}`);
+  if (resolvedCkpt) metaParts.push(`Checkpoint: ${resolvedCkpt}`);
+  if (usedTemplate !== undefined) {
+    metaParts.push(`Template: ${usedTemplate ? "ComfyUI JSON" : "Mock"}`);
+  }
+  if (metaParts.length > 0) {
+    bodyChildren.push(
+      el("div", {
+        className: "anima-debug-meta anima-mono",
+        text: metaParts.join(" · "),
+      }),
+    );
+  }
+
+  if (orch) {
+    const dur = Number.isFinite(Number(orch.duration_ms))
+      ? ` · ${(Number(orch.duration_ms) / 1000).toFixed(1)}s`
+      : "";
+    const att = orch.attempts > 1 ? ` · ${orch.attempts} lần thử` : "";
+    bodyChildren.push(
+      el("div", { className: "anima-lightbox-block-head" }, [
+        el("strong", {
+          className: "anima-debug-meta",
+          text: `Orchestrator (Tầng 1): ${formatDebugProfile(orch.profile)}${att}${dur}`,
+        }),
+        orch.raw_response
+          ? el("button", {
+              type: "button",
+              className: "anima-mini-btn",
+              text: "Copy",
+              onClick: () =>
+                copyToClipboard(orch.raw_response, "Đã copy Orchestrator response."),
+            })
+          : null,
+      ]),
+      el("pre", {
+        className: "anima-dryrun-box anima-debug-pre",
+        text: orch.raw_response || "(trống)",
+      }),
+    );
+  }
+
+  if (worker) {
+    const dur = Number.isFinite(Number(worker.duration_ms))
+      ? ` · ${(Number(worker.duration_ms) / 1000).toFixed(1)}s`
+      : "";
+    const stripped = [
+      ...(Array.isArray(worker.stripped_score_tags) ? worker.stripped_score_tags : []),
+      ...(Array.isArray(worker.stripped_style_conflicts)
+        ? worker.stripped_style_conflicts
+        : []),
+    ];
+    bodyChildren.push(
+      el("div", { className: "anima-lightbox-block-head" }, [
+        el("strong", {
+          className: "anima-debug-meta",
+          text: `Worker (Tầng 3): ${formatDebugProfile(worker.profile)}${dur}`,
+        }),
+        worker.raw_response
+          ? el("button", {
+              type: "button",
+              className: "anima-mini-btn",
+              text: "Copy",
+              onClick: () =>
+                copyToClipboard(worker.raw_response, "Đã copy Worker response."),
+            })
+          : null,
+      ]),
+      stripped.length > 0
+        ? el("div", {
+            className: "anima-debug-meta",
+            text: `Đã lọc: ${stripped.join(", ")}`,
+          })
+        : null,
+      el("pre", {
+        className: "anima-dryrun-box anima-debug-pre",
+        text: worker.raw_response || "(trống)",
+      }),
+    );
+  }
+
+  if (!orch && !worker) {
+    bodyChildren.push(
+      el("div", {
+        className: "anima-muted",
+        text: "Không có LLM response (chạy thủ công / Re-roll hoặc Debug đang tắt khi gửi job).",
+      }),
+    );
+  }
+
+  const badgeParts = [];
+  if (orch?.profile?.model || orch?.profile?.profile_name) badgeParts.push("Orch");
+  if (worker?.profile?.model || worker?.profile?.profile_name) badgeParts.push("Worker");
+  if (resolvedCkpt) badgeParts.push("Ckpt");
+
+  return el("details", { className: "anima-debug-box" }, [
+    el("summary", { className: "anima-debug-summary" }, [
+      el("span", { text: title }),
+      el("span", {
+        className: "anima-accordion-badge",
+        text: badgeParts.length > 0 ? badgeParts.join(" + ") : "Meta",
+      }),
+    ]),
+    el("div", { className: "anima-debug-body" }, bodyChildren),
+  ]);
+}
+

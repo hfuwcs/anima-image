@@ -15,6 +15,7 @@ import {
   getSafeChatId,
   getSettings,
   saveSettings,
+  slugify,
 } from "./context.js";
 import {
   copyToClipboard,
@@ -22,7 +23,9 @@ import {
   makeCheckboxRow,
   makeField,
   makeWfPill,
+  renderDebugInfoBox,
   showConfirmDialog,
+  showPromptDialog,
   showToast,
   syncBodyScrollLock,
 } from "./dom.js";
@@ -190,7 +193,32 @@ function normalizeDraft(raw, idx, fallbackSnippet, fallbackWfId) {
   return draft;
 }
 
-function routedToSceneDraft(rawScene, routed, worker) {
+function buildWorkerDebugEntry(worker) {
+  if (!worker) return null;
+  return {
+    profile: worker.profile || null,
+    duration_ms: worker.duration_ms ?? null,
+    raw_response: String(worker.raw || ""),
+    stripped_score_tags: Array.isArray(worker.stripped_score_tags)
+      ? [...worker.stripped_score_tags]
+      : [],
+    stripped_style_conflicts: Array.isArray(worker.stripped_style_conflicts)
+      ? [...worker.stripped_style_conflicts]
+      : [],
+  };
+}
+
+function buildOrchDebugEntry(orchestrator) {
+  if (!orchestrator) return null;
+  return {
+    profile: orchestrator.profile || null,
+    attempts: orchestrator.attempts || 1,
+    duration_ms: orchestrator.duration_ms ?? null,
+    raw_response: String(orchestrator.raw || ""),
+  };
+}
+
+function routedToSceneDraft(rawScene, routed, worker, orchestrator = null) {
   const wf = getWorkflowById(routed.workflow_type);
   const d = wf?.defaults || {};
   const extraParams = getWfExtraDefaults(wf);
@@ -230,6 +258,11 @@ function routedToSceneDraft(rawScene, routed, worker) {
     stripped_score_tags: worker.stripped_score_tags || [],
     extra_params: extraParams,
     raw_scene: rawScene,
+    debug_info: {
+      checkpoint_name: getSettings().active_checkpoint || "",
+      orchestrator: buildOrchDebugEntry(orchestrator),
+      worker: buildWorkerDebugEntry(worker),
+    },
   };
   if (testMode && d.test_steps !== undefined && Number.isFinite(Number(d.test_steps))) {
     draft.steps = Number(d.test_steps);
@@ -445,7 +478,10 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     });
     isDirty = true;
   } else if (!options.workflowId && !options.initImage) {
-    const saved = getSavedSceneDrafts(chatId, mesId);
+    const saved =
+      getSettings().auto_save_drafts !== false
+        ? getSavedSceneDrafts(chatId, mesId)
+        : null;
     if (saved && Array.isArray(saved.scenes) && saved.scenes.length > 0) {
       scenes = saved.scenes.map((raw, idx) =>
         normalizeDraft(raw, idx, previewSnippet, defaultWfId),
@@ -496,9 +532,122 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
   };
   syncOrchNoteUi();
 
+  const orchPresetsBar = el("div", {
+    className: "anima-chip-group anima-ooc-presets",
+  });
+
+  const orchSavePresetBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "+ Lưu preset",
+    title: "Lưu nội dung lời nhắc hiện tại thành preset chọn nhanh",
+    onClick: async () => {
+      const content = orchNoteArea.value.trim();
+      if (!content) {
+        showToast("Hãy nhập nội dung lời nhắc trước khi lưu preset.", "err");
+        return;
+      }
+      const rawName = await showPromptDialog({
+        title: "Lưu Preset Lời nhắc",
+        message: "Đặt tên ngắn gọn để chọn nhanh (vd: Mô tả A):",
+        placeholder: "Mô tả A",
+        confirmText: "Lưu Preset",
+      });
+      const name = String(rawName || "").trim();
+      if (!name) return;
+      const s = getSettings();
+      if (!Array.isArray(s.orchestrator_note_presets)) {
+        s.orchestrator_note_presets = [];
+      }
+      const existing = s.orchestrator_note_presets.find(
+        (p) => String(p?.name || "").trim().toLowerCase() === name.toLowerCase(),
+      );
+      if (existing) {
+        existing.text = content;
+        saveSettings();
+        renderOrchPresets();
+        showToast(`Đã cập nhật preset "${existing.name}".`, "ok");
+      } else {
+        s.orchestrator_note_presets.push({
+          id: `ooc_${slugify(name) || "preset"}_${Date.now().toString(36)}`,
+          name,
+          text: content,
+        });
+        saveSettings();
+        renderOrchPresets();
+        showToast(`Đã lưu preset "${name}".`, "ok");
+      }
+    },
+  });
+
+  const orchDelPresetBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn anima-danger",
+    text: "Xóa preset",
+    title: "Xóa preset đang khớp nội dung hiện tại",
+    hidden: true,
+    onClick: async () => {
+      const s = getSettings();
+      const presets = Array.isArray(s.orchestrator_note_presets)
+        ? s.orchestrator_note_presets
+        : [];
+      const trimmed = orchNote.trim();
+      const idx = presets.findIndex(
+        (p) => String(p?.text || "").trim() === trimmed,
+      );
+      if (idx < 0) return;
+      const target = presets[idx];
+      const ok = await showConfirmDialog({
+        title: "Xóa Preset?",
+        message: `Xóa preset "${target.name}" khỏi danh sách chọn nhanh?`,
+        confirmText: "Xóa",
+        danger: true,
+      });
+      if (!ok) return;
+      presets.splice(idx, 1);
+      saveSettings();
+      renderOrchPresets();
+      showToast(`Đã xóa preset "${target.name}".`, "ok");
+    },
+  });
+
+  const renderOrchPresets = () => {
+    orchPresetsBar.textContent = "";
+    const presets = Array.isArray(getSettings().orchestrator_note_presets)
+      ? getSettings().orchestrator_note_presets
+      : [];
+    const curTrimmed = orchNote.trim();
+    let matchedPreset = null;
+    for (const p of presets) {
+      if (!p || !p.name) continue;
+      const pText = String(p.text || "").trim();
+      const isActive = Boolean(curTrimmed) && curTrimmed === pText;
+      if (isActive) matchedPreset = p;
+      const chip = el("button", {
+        type: "button",
+        className: `anima-chip${isActive ? " is-active" : ""}`,
+        text: p.name,
+        title: pText || p.name,
+        disabled: busy,
+        onClick: () => {
+          if (busy) return;
+          orchNote = isActive ? "" : String(p.text || "");
+          orchNoteArea.value = orchNote;
+          syncOrchNoteUi();
+          renderOrchPresets();
+          markDirty();
+        },
+      });
+      orchPresetsBar.appendChild(chip);
+    }
+    orchPresetsBar.hidden = presets.length === 0;
+    orchDelPresetBtn.hidden = !matchedPreset;
+  };
+
   orchNoteArea.addEventListener("input", () => {
     orchNote = orchNoteArea.value;
     syncOrchNoteUi();
+    renderOrchPresets();
     markDirty();
   });
 
@@ -514,6 +663,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       orchNoteArea.value = orchNote;
       saveSettings();
       syncOrchNoteUi();
+      renderOrchPresets();
       showToast("Đã lưu lời nhắc mặc định cho Điều phối.", "ok");
     },
   });
@@ -527,14 +677,17 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       orchNote = "";
       orchNoteArea.value = "";
       syncOrchNoteUi();
+      renderOrchPresets();
     },
   });
+
+  renderOrchPresets();
 
   const orchNoteBox = el(
     "details",
     {
       className: "anima-ooc-box",
-      open: Boolean(orchNote.trim()),
+      open: Boolean(orchNote.trim()) || Boolean(getSettings().auto_expand_ooc),
     },
     [
       el("summary", { className: "anima-ooc-summary" }, [
@@ -545,6 +698,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         orchNoteBadge,
       ]),
       el("div", { className: "anima-ooc-body" }, [
+        orchPresetsBar,
         orchNoteArea,
         el("div", { className: "anima-ooc-footer" }, [
           el("span", {
@@ -552,6 +706,8 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
             text: "Chỉ gửi cho Model Điều phối (Tầng 1) khi bấm Run AI.",
           }),
           el("div", { className: "anima-bar-actions" }, [
+            orchSavePresetBtn,
+            orchDelPresetBtn,
             orchSaveDefaultBtn,
             orchClearBtn,
           ]),
@@ -717,8 +873,13 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     minimizeBtn.hidden = !(nextBusy && mode === "llm");
     progressTrack.hidden = !nextBusy;
     orchNoteArea.disabled = nextBusy;
+    orchSavePresetBtn.disabled = nextBusy;
+    orchDelPresetBtn.disabled = nextBusy;
     orchSaveDefaultBtn.disabled = nextBusy;
     orchClearBtn.disabled = nextBusy;
+    orchPresetsBar.querySelectorAll("button").forEach((b) => {
+      b.disabled = nextBusy;
+    });
     const rerunEl = formHost.querySelector(".anima-rerun-btn");
     if (rerunEl) rerunEl.disabled = nextBusy;
     if (statusText) {
@@ -731,7 +892,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     if (busy) return;
     if (discardDraft) {
       clearSavedSceneDrafts(chatId, mesId);
-    } else if (isDirty) {
+    } else if (isDirty && getSettings().auto_save_drafts !== false) {
       try {
         setSavedSceneDrafts(chatId, mesId, {
           scenes: JSON.parse(JSON.stringify(scenes)),
@@ -847,6 +1008,16 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
             getSettings().default_negative_prompt ??
             DEFAULT_NEGATIVE_PROMPT,
       character_ids: charIds,
+      ...(getSettings().debug_mode
+        ? {
+            debug_info: {
+              ...(scene.debug_info || {}),
+              checkpoint_name: isAnimaFamily
+                ? getSettings().active_checkpoint || ""
+                : "",
+            },
+          }
+        : {}),
     };
   };
 
@@ -1796,6 +1967,11 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           sc.negative_prompt = worker.negative;
           sc.character_ids = routed.character_ids || [];
           sc.stripped_score_tags = worker.stripped_score_tags || [];
+          sc.debug_info = {
+            ...(sc.debug_info || {}),
+            checkpoint_name: getSettings().active_checkpoint || "",
+            worker: buildWorkerDebugEntry(worker),
+          };
           succeeded = true;
           markDirty();
           statusLine.className = "anima-status is-ok";
@@ -1867,11 +2043,21 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       });
       formHost.appendChild(makeField("NEGATIVE Prompt", negArea));
     }
+
+    if (getSettings().debug_mode && sc.debug_info) {
+      formHost.appendChild(
+        renderDebugInfoBox({
+          title: "Debug · LLM Models & Raw Responses",
+          debugInfo: sc.debug_info,
+          checkpoint: isAnimaFamily ? getSettings().active_checkpoint : "",
+        }),
+      );
+    }
   };
 
   runPipelineBtn.addEventListener("click", async () => {
     if (busy) return;
-    if (isDirty) {
+    if (isDirty && getSettings().confirm_run_ai !== false) {
       const ok = await showConfirmDialog({
         title: "Chạy lại AI Pipeline?",
         message:
@@ -1885,6 +2071,9 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       mode: "llm",
       statusText: "Đang khởi chạy Pipeline 3 tầng...",
     });
+    if (getSettings().auto_minimize_on_run_ai) {
+      minimizeModal();
+    }
     try {
       const out = await runFullPipeline(mesId, {
         signal: activeAbort.signal,
@@ -1903,7 +2092,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         },
       });
       scenes = out.scenes.map(({ rawScene, routed, worker }) =>
-        routedToSceneDraft(rawScene, routed, worker),
+        routedToSceneDraft(rawScene, routed, worker, out.orchestrator),
       );
       activeIdx = 0;
       markDirty();
