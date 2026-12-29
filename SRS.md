@@ -1,188 +1,289 @@
-# ĐẶC TẢ KỸ THUẬT: SILLYTAVERN ANIMA IMAGE GENERATION EXTENSION & COMFYUI BRIDGE
+# ĐẶC TẢ KỸ THUẬT (SRS): SILLYTAVERN ANIMA IMAGE EXTENSION & COMFYUI BRIDGE
 
-> **Phiên bản tài liệu:** 2.0
-> **Cập nhật lần cuối:** 2026-12-24  
-> **Ghi chú:** Mục 1–8 mô tả đúng hiện trạng hiện tại của hệ thống. Mục 9 đặc tả các kiến trúc nâng cấp gồm Multi-Workflow Engine hỗ trợ cả họ Anima lẫn MiniMax H3, Background Job Queue chạy nền, xóa file ảnh vật lý trên ổ cứng, và lộ trình đề xuất.
-
----
-
-## 1. Phạm vi và Mục tiêu Hệ thống
-
-Hệ thống gồm 02 thành phần triển khai trên máy cá nhân chạy SillyTavern (ST) và 01 thành phần phục vụ kiểm thử cục bộ:
-
-1. **SillyTavern UI Extension** (`extension/index.js`, `extension/style.css`, root `manifest.json`, extension key: `anima_image`, phiên bản UI: `v0.4.0`): Quản lý danh sách nhân vật, kích hoạt thủ công theo từng tin nhắn, gọi LLM theo Connection Profile, duyệt/chỉnh sửa tham số trước khi tạo ảnh, hiển thị/ẩn ảnh cuối tin nhắn, Lightbox xem chi tiết và gom ảnh vào khu vực Gallery. *(Đã xóa file rỗng `extension/manifest.json`; chỉ sử dụng `manifest.json` tại thư mục gốc. Lưu ý: `manifest.json` hiện còn ghi `"version": "0.1.0"`, sẽ đồng bộ trong bản cập nhật kế tiếp).*
-2. **SillyTavern Server Plugin** (`server-plugin/anima-bridge/index.mjs`, plugin ID: `anima-bridge`, route: `/api/plugins/anima-bridge/*`): Trung gian HTTP giữa trình duyệt và ComfyUI (Mock cục bộ hoặc Google Colab qua Cloudflare Access), xử lý xác thực Service Token, tải ảnh tham chiếu (reference image), sanitize và ánh xạ workflow JSON, gửi `/prompt`, poll `/history`, dừng sớm khi client ngắt kết nối và lưu ảnh kết quả xuống ổ cứng cục bộ.
-3. **Local Mock ComfyUI Server** (`mock-comfyui/mock-comfyui.mjs`): Máy chủ Node.js độc lập giả lập HTTP API của ComfyUI (mặc định `http://127.0.0.1:8188`, `delayMs: 800ms`, tùy chọn `--require-auth`) để kiểm thử toàn bộ luồng mà không tiêu thụ Google Colab Compute Units (CU).
-
-### Ràng buộc cốt lõi
-* **Kích hoạt:** Thủ công theo yêu cầu người dùng trên từng tin nhắn AI.
-* **Cách ly API chính:** Ảnh đã tạo và metadata của extension không được đưa vào nội dung gửi lên Main Chat API.
-* **Trang phục động:** Không hardcode tag trang phục mặc định; trang phục phải được LLM sinh động dựa trên văn bản định nghĩa nhân vật và ngữ cảnh đoạn chat.
-* **Hỗ trợ đa cảnh / đa nhân vật:** Một tin nhắn có thể tách thành 1 hoặc nhiều cảnh; mỗi cảnh có thể dùng workflow khác nhau (hiện tại: `Anima T2I` hoặc `Anima SnapRef v3`; lộ trình Mục 9.1 mở rộng sang đa workflow / đa họ model).
-* **Dữ liệu nhân vật:** Lưu trữ cục bộ trong `extensionSettings.anima_image.characters` (có thể liên kết trực tiếp SillyTavern Card qua `st_avatar`).
-* **Bảo mật repo:** `credentials.json`, `data/`, `**/data/`, và `character.json` đã được đưa vào `.gitignore`.
+> **Phiên bản tài liệu:** 3.0 (Đồng bộ thực tế mã nguồn `v0.5.0`)  
+> **Cập nhật lần cuối:** 2026-12-30  
+> **Trạng thái mã nguồn tham chiếu:** Branch `main` (`EXT_VERSION = "0.5.0"`, `manifest.json = "0.5.0"`)  
+> **Mục đích:** Tài liệu đặc tả kỹ thuật chuẩn và bản đồ kiến trúc đầy đủ dùng làm ngữ cảnh gốc (Single Source of Truth) cho các phiên làm việc tiếp theo.
 
 ---
 
-## 2. Kiến trúc Tổng thể
+## 1. Phạm vi, Thành phần & Ràng buộc Cốt lõi
+
+Hệ thống triển khai cục bộ trên máy chạy **SillyTavern (ST)**, gồm 02 thành phần sản phẩm và 01 máy chủ giả lập kiểm thử:
+
+1. **SillyTavern UI Extension** (`manifest.json`, `extension/index.js`, `extension/modules/*.js`, `extension/style.css`; extension key: `anima_image`, phiên bản `0.5.0`):
+   * Tổ chức theo **native ES Modules** (11 module con dưới `extension/modules/` + entry `extension/index.js`).
+   * Quản lý Multi-Workflow UI, Character Registry, Pipeline AI 3 tầng (kèm lời nhắc OOC cho Điều phối), Preview Modal có thể thu nhỏ, Background Job Tray/Drawer, Inline Message Gallery, Gallery Drawer phân trang, Lightbox với Quick Actions và Backup/Restore JSON.
+2. **SillyTavern Server Plugin** (`server-plugin/anima-bridge/index.mjs`, `workflows.mjs`, `jobs.mjs`; plugin ID: `anima-bridge`, base route: `/api/plugins/anima-bridge/*`):
+   * Trung gian HTTP same-origin giữa trình duyệt và ComfyUI (Mock cục bộ hoặc Google Colab qua Cloudflare Access).
+   * Quản lý Multi-Workflow Registry (`registry.json`, `schema_version: 2`), sanitize/validate/apply `node_map`, chạy **Background Job Queue** với SSE real-time, upload `refs` / `init_image`, lưu ảnh đa nhánh xuống ổ cứng và hỗ trợ xóa file PNG vật lý.
+3. **Local Mock ComfyUI Server** (`mock-comfyui/mock-comfyui.mjs`):
+   * Máy chủ Node.js độc lập giả lập đầy đủ HTTP API của ComfyUI (`/system_stats`, `/upload/image`, `/prompt`, `/queue`, `/history/:id`, `/view`, `/interrupt`), hỗ trợ đa nhánh output và kiểm thử toàn luồng **0 CU**.
+
+### Ràng buộc Cốt lõi (Bất biến cần duy trì ở các session sau)
+* **Kích hoạt thủ công:** Chỉ chạy khi người dùng chủ động bấm nút tạo ảnh trên tin nhắn hoặc Quick Actions trong Lightbox.
+* **Cách ly tuyệt đối khỏi Main Chat API:** Ảnh và metadata chỉ lưu tại `message.extra.anima_image`; tuyệt đối không ghi vào `message.mes` hoặc trường vision/multimodal gửi lên Main Chat LLM.
+* **Trang phục động:** Không hardcode tag trang phục cố định trong hệ thống; trang phục do Orchestrator suy luận động từ định nghĩa nhân vật + ngữ cảnh chat.
+* **Style Tags nguyên văn (`pinned_style_tags`):** Khi nhân vật có `style_tags`, hệ thống tự chèn nguyên văn (giữ nguyên ngoặc trọng số, escape `\(`, `\)`) vào đầu `POSITIVE`, đồng thời tự lọc `masterpiece` và các `@artist` bị Worker LLM viết lại/biến dạng.
+* **Lời nhắc OOC chỉ dành cho Điều phối:** `orchestrator_custom_note` / `user_director_note` chỉ gửi cho **Orchestrator (Tầng 1)**, không bao giờ gửi trực tiếp sang Worker (Tầng 3).
+* **Bảo mật & `.gitignore`:** `credentials.json`, `data/`, `**/data/`, `character.json`, `prompts/`, `node_modules/`, `*.log` luôn nằm trong `.gitignore`; Export Backup JSON **không bao giờ** xuất Cloudflare Access Token.
+
+---
+
+## 2. Kiến trúc Tổng thể & Bản đồ Mã nguồn
 
 ```text
-[SillyTavern Browser UI Extension — anima_image]
+[SillyTavern Browser UI Extension — anima_image v0.5.0]
    │
    ├── (1) LLM Calls via ST ConnectionManagerRequestService.sendRequest()
-   │       ├── Profile A: Orchestrator LLM (phân tích cảnh, nhân vật, trang phục)
-   │       └── Profile B: Worker Prompt Writer LLM (sinh POSITIVE / NEGATIVE)
+   │       ├── Profile A: Orchestrator LLM (Tầng 1 — phân tích cảnh, trang phục + OOC note)
+   │       └── Profile B: Worker Prompt Writer LLM (Tầng 3 — viết POSITIVE / NEGATIVE)
    │
-   └── (2) Same-Origin HTTP -> /api/plugins/anima-bridge/*
+   └── (2) Same-Origin HTTP + SSE -> /api/plugins/anima-bridge/*
            │
 [SillyTavern Node.js Server Plugin — anima-bridge]  (config.yaml: enableServerPlugins: true)
-   │   - Đọc CF-Access-Client-Id / CF-Access-Client-Secret từ data/credentials.json
-   │   - Đọc file ảnh ref cục bộ & lưu ảnh kết quả vào data/<user>/user/images/anima_gen/
+   │   - workflows.mjs : Multi-Workflow Registry (registry.json), sanitize, suggest, validate, apply
+   │   - jobs.mjs      : Persistent Background Queue (jobs.json), SSE stream, multi-output downloader
+   │   - index.mjs     : Express router, CF credentials (0o600), refs CRUD, physical PNG DELETE
    │
-   └── (3) HTTP(S) + Cloudflare Access Service Token Headers
+   └── (3) HTTP(S) + Cloudflare Access Service Token Headers (redirect: "manual")
            ├── [Dev/Test] http://127.0.0.1:8188          (mock-comfyui/mock-comfyui.mjs)
            └── [Prod]     https://colab.hfuwcsdev.id.vn  (ComfyUI trên Google Colab)
 ```
 
-### Lý do kiến trúc dùng Server Plugin
-* Tránh lỗi CORS preflight (`OPTIONS`) bị Cloudflare Access chuyển hướng (redirect) khi trình duyệt gửi trực tiếp custom header `CF-Access-Client-Id` / `CF-Access-Client-Secret`.
-* Không lưu trữ `CF-Access-Client-Secret` trong bộ nhớ trình duyệt (`localStorage` / frontend state).
-* Lưu trực tiếp file ảnh kết quả vào ổ cứng máy cục bộ để ảnh không bị mất khi phiên Colab kết thúc.
+### 2.1. Cấu trúc Thư mục & Thành phần
+| Đường dẫn | Vai trò |
+| :--- | :--- |
+| `manifest.json` | Manifest duy nhất tại thư mục gốc ST extension (`version: "0.5.0"`, entry `extension/index.js` + `extension/style.css`). |
+| `extension/index.js` | Khởi tạo extension, đăng ký cross-module callbacks, delegated click (capture phase), bind ST events, gắn `globalThis.__animaDebug`. |
+| `extension/style.css` | Dark Studio theme, responsive mobile-first (`≤ 768px`, `≤ 640px`, `≤ 380px`), modal/lightbox/drawer/pill/OOC box styling. |
+| `extension/modules/constants.js` | Hằng số: `EXT_KEY`, `EXT_VERSION`, `PLUGIN_BASE`, `CHECKPOINTS`, `DEFAULT_NEGATIVE_PROMPT`, `SAMPLER_PRESETS`, `ASPECT_PRESETS`, `RESOLUTION_SELECTOR_RATIOS`, `BUILTIN_WORKFLOW_FALLBACKS`. |
+| `extension/modules/state.js` | State dùng chung trong phiên: `editingState`, `activeGalleryNav`, `workflowsCache`, `jobsState`, `minimizedModal`, `nextFieldId()`. |
+| `extension/modules/context.js` | `getCtx()`, `getAuthHeaders()`, `apiFetch()`, `getSettings()`, `getGuideText()`/`setGuideText()`, `persistChat()`, `isSafeImageUrl()`, `deleteImageOnServer()`, `getMessageStore()`, `createSceneDraft()`. |
+| `extension/modules/dom.js` | Helper DOM (`el`, `makeField`, `makeCheckboxRow`, `makeAccordion`, `makeWfPill`), `showToast()`, `copyToClipboard()`, `syncBodyScrollLock()`. |
+| `extension/modules/workflows.js` | Client API tương tác `/workflows/*` và đọc cache (`refreshWorkflows`, `getWorkflowList`, `getEnabledWorkflows`, `getWorkflowById`, CRUD, upload, validate). |
+| `extension/modules/jobs.js` | Client Background Queue: SSE `/jobs/stream` + polling fallback, idempotent auto-attach (`buildAttachedItem`), Floating Job Pill (kèm pill khôi phục Preview Modal thu nhỏ), Job Drawer. |
+| `extension/modules/pipeline.js` | AI Pipeline 3 tầng: `buildOrchestratorMessages()`, `runOrchestrator()`, `routeScene()`, `buildWorkerMessages()`, `runWorkerForScene()`, `parseWorkerOutput()`, `applyPinnedStyleTags()`, `runFullPipeline()`. |
+| `extension/modules/gallery.js` | Inline Message Gallery, Gallery Drawer (phân trang 24 ảnh/lần, filter workflow/character), Lightbox (swipe, keyboard nav, Quick Actions, xóa ảnh vật lý). |
+| `extension/modules/preview-modal.js` | Preview & Override Modal: OOC Director Note box, `Test ↔ Prod` 1 chạm, nút Thu nhỏ, Scene Tabs, dynamic workflow form (`size_mode`, `extra_params`, `init_image`, SnapRef), `Re-run`, `Dry-Run`, `Gửi chạy nền (N)`. |
+| `extension/modules/characters.js` | UI quản lý Character Registry, liên kết ST Card (`st_avatar`), upload/xóa ảnh ref. |
+| `extension/modules/settings.js` | 6 Accordion trong ST Extensions panel: Kết nối & CF, Model & Hiển thị, Multi-Workflow Manager (Visual Node Mapper), LLM Pipeline & Guides, Character Registry, Backup & Restore JSON. |
+| `server-plugin/anima-bridge/index.mjs` | Entry ST Server Plugin (`info`, `init(router)`, `exit()`), 25 HTTP endpoints, CF auth, refs & image deletion. |
+| `server-plugin/anima-bridge/workflows.mjs` | `createWorkflowStore()`, `sanitizeApiWorkflow()`, `summarizeWorkflow()`, `suggestNodeMap()`, `validateNodeMap()` (kèm check dangling links), `applyNodeMap()`. |
+| `server-plugin/anima-bridge/jobs.mjs` | `createJobManager()`, persistent `jobs.json`, concurrency pump, SSE broadcast, multi-output download, targeted cancel/retry/ack. |
+| `mock-comfyui/mock-comfyui.mjs` | Mock ComfyUI server (PNG encoder thuần Node, `/queue`, `/interrupt`, đa output node, auth mode). |
+| `prompts/*.txt` *(gitignored)* | File guide mẫu cục bộ (`anima-t2i-en.txt`, `anima-snapref-en.txt`) do người dùng nạp thủ công vào Settings. |
+
+### 2.2. Đồ thị Phụ thuộc Module Frontend (Acyclic DAG — Bắt buộc không tạo vòng lặp)
+```text
+constants.js, state.js
+  └──► context.js, dom.js
+         └──► workflows.js
+                └──► jobs.js          (nhận onMessageUpdated, onOpenLightbox, onJumpToMessage từ index.js)
+                       └──► pipeline.js
+                              └──► gallery.js         (nhận onOpenPreviewModal từ index.js)
+                                     └──► preview-modal.js
+                                            └──► characters.js, settings.js
+                                                   └──► index.js
+```
+> **Quy tắc bảo trì:** Khi thêm hàm mới giữa các module ngang cấp hoặc gọi ngược (ví dụ `jobs.js` → `gallery.js` hay `gallery.js` → `preview-modal.js`), phải dùng **callback registration** qua `index.js` (`configureJobCallbacks`, `registerGalleryCallbacks`), không import vòng.
 
 ---
 
-## 3. Đặc tả Giao tiếp và Bảo mật
+## 3. Đặc tả Server Plugin (`anima-bridge`) & Giao tiếp ComfyUI
 
-### 3.1. Giao diện ST Server Plugin (`/api/plugins/anima-bridge/`)
-* Hợp đồng module theo đặc tả SillyTavern Server Plugin: export `info` (`{ id: "anima-bridge", name, description }`), `init(router)`, và `exit()`.
-* Yêu cầu cấu hình ST: `enableServerPlugins: true` trong `config.yaml`.
+### 3.1. Danh sách Endpoint HTTP (`/api/plugins/anima-bridge`)
+Hợp đồng ST Server Plugin: export `info` (`{ id: "anima-bridge", name, description }`), `init(router)`, `exit()`.
 
-| Method | Endpoint | Chức năng (thực tế hiện tại) |
-| :--- | :--- | :--- |
-| `GET` | `/config` | Trả về cấu hình công khai (`target_url`, `has_cf_token`, `cf_client_id_preview`, `poll_interval_ms`, `timeout_ms`). Không trả secret. |
-| `GET` | `/health` | Kiểm tra kết nối tới target ComfyUI (`GET /system_stats`, timeout `8000ms`), trả về trạng thái kết nối, mã HTTP, `error_type` (nếu lỗi) và `system_stats`. |
-| `POST` | `/config/credentials` | Lưu/cập nhật URL target, Cloudflare Access Service Token (`cf_access_client_id`, `cf_access_client_secret`), `poll_interval_ms` (≥ `200ms`), `timeout_ms` (`5000`–`600000ms`), hoặc xóa token (`clear_cf_token: true`). Ghi file với mode `0o600`. |
-| `POST` | `/refs/upload` | Kiểm tra dung lượng (`≤ 10 MB`) và magic bytes (`PNG` / `JPEG` / `WebP`), lưu file ảnh ref cục bộ, trả `{ ok, ref_id, filename, size, url }`. |
-| `GET` | `/refs/:filename` | Trả về file ảnh ref (chống path traversal, `Cache-Control: private, max-age=3600`, `X-Content-Type-Options: nosniff`). |
-| `DELETE` | `/refs/:filename` | Xóa file ảnh ref cục bộ. |
-| `GET` | `/workflows` | Trả về trạng thái của các workflow (`exists`, `updated_at`, `node_count`, `node_map`, `nodes_summary`). |
-| `POST` | `/workflows/upload` | Nhận workflow ComfyUI `Export (API)` JSON (từ chối UI format có mảng `nodes` + `links`), chạy `sanitizeApiWorkflow()` (loại bỏ node thiếu `class_type`), lưu file và tự gợi ý `node_map` bằng `suggestNodeMap()`. Trả `{ ok, workflow_type, node_count, removed_count, node_map, nodes_summary }`. |
-| `POST` | `/workflows/map` | Lưu/cập nhật thủ công `node_map` JSON cho workflow tương ứng. |
-| `POST` | `/generate` | Đồng bộ cho 1 cảnh: upload ref (nếu SnapRef) → `applyNodeMap()` → `POST /prompt` → `pollComfyHistory()` → `downloadAndSaveOutputImage()` → trả về `image_url` + metadata (`width`, `height`, `steps`, `cfg`, `sampler`, `scheduler`, `seed`, `snapref_params`, `refs_used`, `used_workflow_template`, `created_at`). Theo dõi `req.on("close")` để dừng polling sớm khi client ngắt kết nối (HTTP `499 CLIENT_ABORTED`). |
-| `POST` | `/cancel/:prompt_id` | Hiện tại bỏ qua giá trị `:prompt_id` và gọi thẳng `POST /interrupt` tới ComfyUI (frontend gọi `/cancel/active`). *(Sẽ nâng cấp hủy chính xác theo `job_id`/`prompt_id` ở Mục 9.2).* |
+| Nhóm | Method | Endpoint | Chức năng |
+| :--- | :--- | :--- | :--- |
+| **Config & Health** | `GET` | `/config` | Trả cấu hình công khai (`target_url`, `has_cf_token`, `cf_client_id_preview`, `poll_interval_ms`, `timeout_ms`, `max_concurrent_jobs`). Không lộ secret. |
+| | `GET` | `/health` | Kiểm tra `GET /system_stats` tới target (timeout `8000ms`), trả trạng thái kết nối, `error_type`, `system_stats`. |
+| | `POST` | `/config/credentials` | Lưu URL target, CF Service Token (`0o600`), `poll_interval_ms` (≥ 200), `timeout_ms` (`5000–600000`), `max_concurrent_jobs` (`1–4`), hoặc `clear_cf_token: true`. |
+| **Refs & Images** | `POST` | `/refs/upload` | Kiểm tra kích thước (`≤ 10 MB`) & magic bytes (`PNG`/`JPEG`/`WebP`), lưu vào `data/refs/`. |
+| | `GET` | `/refs/:filename` | Trả file ref (chống path traversal, `Cache-Control: private, max-age=3600`, `nosniff`). |
+| | `DELETE` | `/refs/:filename` | Xóa file ref cục bộ. |
+| | `DELETE` | `/images/:chat_id/:filename` | Xóa file PNG vật lý trong `data/<user>/user/images/anima_gen/<chat_slug>/<filename>` (chống path traversal; trả `404` nếu file đã không còn). |
+| **Multi-Workflow** | `GET` | `/workflows` | Trả toàn bộ registry (`default_t2i_id`, `workflows[]`) kèm `exists`, `node_count`, `node_map`, `nodes_summary`, `validation`. |
+| | `POST` | `/workflows` | Tạo mới hoặc clone workflow profile (slug `id` duy nhất). |
+| | `PUT` | `/workflows/:id` | Cập nhật metadata, `capabilities`, `size_mode`, `defaults`, `prompt`, `routing`, `output_nodes`, `extra_params`, `node_map`. |
+| | `DELETE` | `/workflows/:id` | Xóa workflow custom (chặn xóa nếu đang là `default_t2i_id`). |
+| | `POST` | `/workflows/:id/upload` | Upload `Export (API)` JSON (từ chối UI format có `nodes` + `links`), chạy `sanitizeApiWorkflow()` + `suggestNodeMap()` + `validateNodeMap()`. |
+| | `POST` | `/workflows/:id/validate` | Validate `node_map`, `output_nodes`, `extra_params` và kiểm tra **dangling links** toàn đồ thị trước khi gửi Colab. |
+| | `POST` | `/workflows/upload`, `/workflows/map` | Alias tương thích ngược cho luồng upload/cập nhật map cũ. |
+| **Background Jobs** | `POST` | `/jobs` | Đưa 1 hoặc batch nhiều cảnh vào hàng đợi nền (lưu kèm `user_images_root`), trả `202 Accepted` (`{ ok, job_ids, jobs }`). |
+| | `GET` | `/jobs` | Liệt kê jobs; hỗ trợ lọc `chat_id`, `status`, `unattached` (chấp nhận `true`, `"true"`, `"1"`, `1`). |
+| | `GET` | `/jobs/stream` | SSE stream phát `event: job_update` (heartbeat mỗi `25000ms`). |
+| | `GET` | `/jobs/:id` | Chi tiết 1 job (`status`, `progress`, `elapsed_ms`, `queue_position`, `result`, `error`). |
+| | `POST` | `/jobs/:id/cancel` | Hủy chính xác job (`queued` → hủy ngay; `running` → `POST /queue { delete: [prompt_id] }` + `POST /interrupt`). |
+| | `POST` | `/jobs/:id/retry` | Tạo job mới từ payload job đã lỗi/hủy/interrupted (giữ `user_images_root`, hỗ trợ `randomize_seed` và alias `new_seed`). |
+| | `POST` | `/jobs/:id/ack` | Đánh dấu `attached: true` sau khi frontend gắn ảnh vào tin nhắn. |
+| | `DELETE` | `/jobs/cleanup` | Dọn lịch sử job đã kết thúc và đã `attached`. |
+| **Legacy Sync** | `POST` | `/generate` | Tạo đồng bộ 1 cảnh (giữ tương thích ngược; dừng poll nếu client ngắt kết nối `499 CLIENT_ABORTED`). |
+| | `POST` | `/cancel/:prompt_id` | Gọi `POST /interrupt` tới ComfyUI. |
 
-### 3.2. Giao tiếp Server Plugin -> ComfyUI (Colab / Mock)
-Mọi HTTP request tới target đều đính kèm header Cloudflare Access nếu đã cấu hình (`redirect: "manual"`):
-```http
-CF-Access-Client-Id: <client_id>
-CF-Access-Client-Secret: <client_secret>
-```
+### 3.2. Giao tiếp Server Plugin → ComfyUI & Phân loại Lỗi
+Mọi request tới target đều gắn `CF-Access-Client-Id` / `CF-Access-Client-Secret` (nếu đã cấu hình) và dùng `redirect: "manual"`:
+1. Nếu có `refs[]` hoặc `init_image`: `POST /upload/image` (`multipart/form-data`, `overwrite=true`, timeout `30s`).
+2. `applyNodeMap()` tạo workflow JSON hoàn chỉnh (nếu chưa nạp template hoặc `force_mock: true`, gửi payload `_mock_meta` cho Mock ComfyUI).
+3. `POST /prompt` (`{ prompt, client_id }`, timeout `15s`) → nhận `prompt_id`.
+4. Polling `GET /history/{prompt_id}` (mặc định `500ms`, timeout tổng `180000ms`) đến khi có output hoặc lỗi.
+5. Thu thập **toàn bộ ảnh** từ `output_nodes[]` (hoặc fallback mọi node có `images[]`), tải qua `GET /view` và lưu PNG xuống `data/<user>/user/images/anima_gen/<chat_slug>/`.
 
-Trình tự gọi API ComfyUI chuẩn cho 01 cảnh:
-1. *(Nếu workflow là SnapRef v3)* `POST /upload/image` (`multipart/form-data`, kèm `image` và `overwrite=true`, timeout `30000ms`) cho tối đa 2 ảnh ref → lấy `name` và `subfolder`.
-2. `POST /prompt` (`application/json`, `{ "prompt": <mapped_workflow_json>, "client_id": <uuid> }`, timeout `15000ms`) → nhận `prompt_id`.
-3. Polling `GET /history/{prompt_id}` (mặc định `poll_interval_ms = 500ms`, `timeout_ms = 180000ms`, request timeout `10000ms`) cho đến khi có `images[0]` ở node output ưu tiên (`output_node_id`), fallback sang node output đầu tiên có ảnh, hoặc phát hiện `status_str === "error"` / `clientAborted`.
-4. `GET /view?filename=<name>&subfolder=<sub_folder>&type=<type>` (timeout `30000ms`) → lưu file PNG xuống ổ cứng cục bộ.
-
-### 3.3. Xử lý lỗi HTTP & Tunnel
-* HTTP `301/302/303/307/308/401/403` hoặc `Content-Type: text/html` chứa chuỗi Cloudflare Access → `AUTH_ERROR`.
+Phân loại lỗi chuẩn:
+* HTTP `301/302/303/307/308/401/403` hoặc HTML chứa trang đăng nhập Cloudflare Access → `AUTH_ERROR`.
 * HTTP `502/503/504/530` → `TUNNEL_OFFLINE`.
-* ComfyUI trả `node_errors` khác rỗng → HTTP `400`, `error_type: "NODE_ERRORS"`, trả nguyên văn `node_errors`.
-* Lỗi thực thi trong `/history` → HTTP `502`, `COMFYUI_EXECUTION_ERROR`.
+* ComfyUI trả `node_errors` khác rỗng → HTTP `400`, `NODE_ERRORS`.
+* `status_str === "error"` trong `/history` → HTTP `502`, `COMFYUI_EXECUTION_ERROR`.
 * Quá `timeout_ms` → HTTP `504`, `TIMEOUT`.
-* Client hủy kết nối giữa lúc poll → dừng poll ngay, không ghi file thừa (`CLIENT_ABORTED`).
 * Thiếu file ref cục bộ → `REF_NOT_FOUND`.
 
-### 3.4. Cơ chế Ánh xạ Workflow JSON (Node Mapping — hiện tại)
-Hiện tại hỗ trợ 02 workflow (`ALLOWED_WORKFLOWS = ["anima_t2i", "anima_snapref_v3"]`), lưu tại `plugins/anima-bridge/data/workflows/<type>.json` và `<type>.map.json`. Nếu chưa nạp template hoặc truyền `force_mock: true`, server gửi payload `_mock_meta` cho Mock ComfyUI.
+---
 
-`suggestNodeMap()` tự động phát hiện các node chuẩn:
-* `checkpoint_name`: `UNETLoader.unet_name` hoặc `CheckpointLoaderSimple.ckpt_name`.
-* `seed`: `RandomNoise.noise_seed` hoặc `KSampler.seed`.
-* `cfg` / `positive_prompt` / `negative_prompt`: `CFGGuider.cfg` và lần theo liên kết `positive`/`negative` → `text`.
-* `steps` / `scheduler`: `BasicScheduler` hoặc `BetaSamplingScheduler`.
-* `sampler_name`: `KSamplerSelect.sampler_name`.
-* `split_step`: `SplitSigmas.step`.
-* `width` / `height`: `EmptyLatentImage`.
-* `output_node_id`: `SaveImage` hoặc `PreviewImage` đầu tiên.
-* *(Riêng `anima_snapref_v3`)*: `SnapRefSimple` (`snapref_mode`, `snapref_two_char`, `snapref_fidelity`, `ref_image_1`, `ref_image_2`).
+## 4. Multi-Workflow Engine & Node Mapping (`workflows.mjs`)
 
-Quy tắc đặc biệt trong `applyNodeMap()`:
-* Bỏ qua ghi đè `sampler_name` nếu giá trị là `"hybrid"` (giữ cấu hình multi-sampler trong template).
-* Bỏ qua ghi đè `scheduler` nếu giá trị là `"beta57"`.
-* Nếu `split_step` không được truyền và giá trị hiện tại trong graph `>= steps`, tự đặt `effectiveSplit = max(1, floor(steps * 0.4))`.
+Hệ thống hỗ trợ linh hoạt nhiều workflow và nhiều họ model (`anima`, `minimax_h3`, `custom`), đã kiểm chứng cấu trúc trên cả Anima (`T2I`, `SnapRef v3`) lẫn 3 workflow mẫu MiniMax H3 (`2Pass_AntiAverage`, `T2I_MultiSampler`, `Image_Edit_MultiSampler`).
+
+### 4.1. Registry & Khả năng Workflow (`registry.json`, `schema_version: 2`)
+* Lần khởi động đầu tiên tự khởi tạo 2 built-in workflow (`anima_t2i`, `anima_snapref_v3`) và migrate template `.json`/`.map.json` cũ nếu có.
+* Cấu hình chính trên mỗi workflow profile:
+  * `id`, `name`, `short_label`, `model_family` (`anima` | `minimax_h3` | `custom`), `category` (`t2i` | `ref` | `image_edit` | `upscale` | `custom`), `badge_color`, `enabled`.
+  * `capabilities`: `supports_negative_prompt`, `supports_cfg`, `supports_refs`, `max_refs`, `supports_init_image`, `supports_mask`, `supports_checkpoint`, `supports_snapref` / `supports_snapref_controls`, `requires_ai_prompt`, `multi_output`.
+  * `size_mode`: `"wh"` / `"width_height"` (`EmptyLatentImage`), `"resolution_selector"` (`ResolutionSelector`), hoặc `"auto_from_image"` (`GetImageSize` + công tắc `ComfySwitchNode` tùy chọn).
+  * `defaults`: `width`, `height`, `test_width`, `test_height`, `aspect_ratio`, `megapixels`, `test_megapixels`, `multiple`, `steps`, `test_steps`, `cfg`, `sampler`, `scheduler`, `preset_id`, `mode`, `fidelity`.
+  * `prompt`: `format` (`"danbooru"` / `"tags"` | `"natural_language"`), `guide_key`, `tag_limit`, `strip_score_on[]`.
+  * `routing`: `auto_route`, `priority`, `rule` (`"fallback"` | `"has_ref_max_2_chars"` | `"manual_only"`).
+  * `output_nodes[]`: danh sách `{ node_id, label }` để thu thập đa nhánh (vd: 3 nhánh Multi-Sampler) trong 1 lần sinh.
+  * `extra_params[]`: tham số động tự render trên UI (`boolean`, `number`, `range`, `select`, `text`, `textarea`) map thẳng vào `{ node_id, input_key }` — **hỗ trợ literal dotted keys** như `"resize_type.megapixels"` của `ResizeImageMaskNode`.
+
+### 4.2. Tự động nhận diện, Kiểm định & Ánh xạ
+* **`sanitizeApiWorkflow()`:** Loại bỏ node lỗi hoặc thiếu `class_type` (thường gặp khi export từ UI có node note/group) trước khi lưu.
+* **`suggestNodeMap()`:** Nhận diện `UNETLoader`, `CheckpointLoaderSimple`, `RandomNoise`, `KSampler`, `CFGGuider`, `BasicGuider` (No CFG), `CLIPTextEncode`, `PrimitiveStringMultiline` (hỗ trợ nhiều prompt như Pass 1/Pass 2), `PrimitiveBoolean` (Enable PE, Custom Size), `BasicScheduler`, `BetaSamplingScheduler`, `KSamplerSelect`, `SplitSigmas`, `EmptyLatentImage`, `ResolutionSelector`, `LoadImage`, `ResizeImageMaskNode`, `SnapRefSimple`, và đa `SaveImage`/`PreviewImage`.
+* **`validateNodeMap()`:**
+  * Kiểm tra tồn tại `node_id` và `input_key` của toàn bộ `node_map`, `output_nodes[]`, `extra_params[]`.
+  * **Dangling-Link Validation:** Duyệt mọi `node.inputs` trong graph; nếu phát hiện liên kết dạng `[targetNodeId, slotIdx]` trỏ tới `targetNodeId` không tồn tại trong graph (nguyên nhân gây lỗi ComfyUI `KeyError` kiểu `node 13.inputs.sigmas -> '6'`), báo lỗi ngay trước khi gửi lên Colab.
+* **Quy tắc đặc biệt trong `applyNodeMap()`:**
+  * Bỏ qua ghi đè `sampler_name` nếu giá trị là `"hybrid"` hoặc `"workflow_default"`.
+  * Bỏ qua ghi đè `scheduler` nếu giá trị là `"beta57"`.
+  * Tự tính `effectiveSplit = max(1, floor(steps * 0.4))` nếu `split_step` hiện tại trong graph `>= steps`.
+  * Bỏ qua `cfg` nếu workflow `supports_cfg === false` (vd: `BasicGuider`), bỏ qua `negative_prompt` nếu `supports_negative_prompt === false`.
 
 ---
 
-## 4. Đặc tả Dữ liệu và Lưu trữ
+## 5. Background Job Queue (`jobs.mjs` & `jobs.js`)
 
-### 4.1. Cấu hình Extension (`extensionSettings.anima_image`)
-* `orchestrator_profile_id`: ID của Connection Profile dùng cho Tầng 1.
-* `worker_profile_id`: ID của Connection Profile dùng cho Tầng 3.
-* `context_window_messages`: Số tin nhắn gần nhất gửi kèm vào Orchestrator (mặc định: `4`, giới hạn UI `0–20`).
-* `active_checkpoint`: Một trong 4 giá trị:
-  * `anima-aesthetic-v1.1.safetensors`
-  * `Anima-2.9B-preview-v1.safetensors`
-  * `AnimaYume_v15_base.safetensors`
-  * `anima-base-v1.0.safetensors`
-* `t2i_guide_text`: Nội dung `anima-t2i-en.txt`.
-* `snapref_guide_text`: Nội dung `anima-snapref-en.txt`.
-* `default_negative_prompt`: Negative prompt mặc định.
-* `global_hide_images`: `boolean` (ẩn/hiện toàn bộ ảnh nhúng trong khung chat).
-* `characters`: Danh sách `CharacterRecord[]`.
-
-Các Sampler Preset tích hợp sẵn trong UI:
-1. `hybrid`: `sampler = "hybrid"`, `scheduler = "beta"`, `cfg = 4.0`, `steps = 30` (mặc định cho T2I).
-2. `cfgpp`: `sampler = "euler_ancestral_cfg_pp"`, `scheduler = "beta"`, `cfg = 2.3`, `steps = 30` (mặc định cho SnapRef v3).
-3. `beta57`: `sampler = "res_multistep"`, `scheduler = "beta57"`, `cfg = 4.5`, `steps = 30`.
-
-### 4.2. Schema Character Registry (`CharacterRecord`)
-```json
-{
-  "id": "string (slug duy nhất, vd: 'natsumi_hasegawa')",
-  "name": "string (vd: 'Natsumi Hasegawa')",
-  "st_avatar": "string (tùy chọn, tên file avatar ST Card để tự nạp description/personality)",
-  "aliases": ["string"],
-  "identity_tags": "string (chỉ đặc điểm cơ thể/khuôn mặt/tóc/mắt/tai/đuôi/sừng bất biến; KHÔNG trang phục)",
-  "character_definition": "string (mô tả nhân vật từ thẻ hoặc paste tay; fallback từ ST Card nếu để trống)",
-  "style_tags": "string (tùy chọn)",
-  "refs": [
-    {
-      "ref_id": "string",
-      "filename": "string",
-      "wearing_note": "string",
-      "has_target_style": true
-    }
-  ]
-}
+### 5.1. Vòng đời Trạng thái Job
+```mermaid
+stateDiagram-v2
+    [*] --> queued: POST /jobs (202 Accepted)
+    queued --> uploading_refs: Worker lấy job
+    uploading_refs --> submitted: Upload refs / init_image xong
+    submitted --> running: POST /prompt -> prompt_id
+    running --> downloading: /history trả 1..N ảnh output
+    downloading --> completed: Lưu PNG (attached=false)
+    queued --> cancelled: POST /jobs/:id/cancel
+    uploading_refs --> cancelled: Cancel requested
+    running --> cancelled: /queue delete + /interrupt
+    uploading_refs --> failed: Lỗi upload/ref
+    submitted --> failed: NODE_ERRORS / HTTP error
+    running --> failed: EXECUTION_ERROR / TIMEOUT
+    downloading --> failed: GET /view error
+    running --> interrupted: Server restart khi chưa xong
 ```
 
-### 4.3. Lưu trữ theo Tin nhắn & Cách ly khỏi Main Chat API
-* Không chỉnh sửa `message.mes`, không ghi vào trường vision/multimodal của ST.
-* Dữ liệu lưu tại `message.extra.anima_image`, persist bằng `saveChat()` (fallback `saveChatConditional()`).
+### 5.2. Cơ chế Hoạt động & Đồng bộ
+* **Persistence:** `plugins/anima-bridge/data/jobs.json`, ring buffer tối đa **100 job**, ghi nguyên tử (`atomicWriteJson` dùng `.tmp` + `renameSync`). Mỗi job lưu kèm `user_images_root` (và giữ nguyên khi `retryJob`) để chạy nền ghi đúng thư mục người dùng ST.
+* **Concurrency:** `max_concurrent_jobs` mặc định **`1`** (cấu hình `1–4` trong Settings) để bảo vệ VRAM/CU trên Colab.
+* **Khôi phục sau restart:** Server kiểm tra lại `/history/{prompt_id}` cho job đang `running` — tải ảnh nếu đã xong, ngược lại đánh dấu `interrupted` để người dùng bấm `Thử lại`.
+* **Real-time Client Sync (`jobs.js`):** Kết nối SSE `GET /jobs/stream` (tự reconnect + fallback polling `2000ms`).
+* **Idempotent Auto-Attach:** Khi nhận job `completed` có `attached === false` và khớp `chat_id` hiện tại:
+  * Kiểm tra chưa tồn tại item trùng `job_id` + `output_node_id`/`image_url` trong `msg.extra.anima_image.items`.
+  * Dùng `buildAttachedItem(job, img)` chuẩn hóa đầy đủ metadata và push toàn bộ `result.images[]` vào tin nhắn, gọi `persistChat()`, re-render inline gallery, hiển thị Toast, và gọi `POST /jobs/:id/ack` (`attached = true`).
+  * Nếu job hoàn tất ở chat khác, giữ `attached: false` và tự đồng bộ khi chuyển chat (`CHAT_CHANGED` → `syncUnattachedJobsForCurrentChat()`).
+* **Floating Job Pill & Drawer:** Hiển thị pill nổi góc dưới phải cho các job đang chạy/lỗi **và** cho Preview Modal đang thu nhỏ khi chạy AI Pipeline. Nhấn mở **Job Drawer** với nút `Hủy`, `Thử lại`, `Thử lại (seed mới)` (`{ randomize_seed: true }`), `Xem ảnh` (mở Lightbox đúng chữ ký), `Tới tin nhắn`.
 
+---
+
+## 6. Đặc tả Pipeline AI 3 Tầng (`pipeline.js`)
+
+Mọi lời gọi LLM Tầng 1 và Tầng 3 đi qua `SillyTavern.getContext().ConnectionManagerRequestService.sendRequest()` (`stream: false`, `extractData: true`, `includePreset: true`, `includeInstruct: false`).
+
+### 6.1. Tầng 1: Orchestrator LLM (Model Điều phối)
+* **Hàm:** `buildOrchestratorMessages(mesId, options = {})`, `runOrchestrator(mesId, signal, options = {})`.
+* **Đầu vào:**
+  * `target_message`: Tin nhắn mục tiêu cần minh họa.
+  * `recent_context`: Tối đa `context_window_messages` tin nhắn liền trước (bỏ qua `is_system`).
+  * `character_index`: Danh sách nhân vật rút gọn (`id`, `name`, `aliases`, `character_definition` — tự fallback từ ST Card nếu trống — và `refs[{ ref_id, wearing_note }]`).
+  * **`user_director_note` (Tùy chọn — chỉ dành cho Tầng 1):** Lấy từ `options.orchestratorNote` (nhập nhanh trong Preview Modal) hoặc fallback `settings.orchestrator_custom_note` (mặc định trong Settings). Khi có nội dung (vd: `"[OOC: Model tạo ảnh hãy mô tả chính xác về chiếc túi màu đen]"`), hệ thống tự chèn **Rule 8** vào System Prompt yêu cầu Orchestrator ưu tiên phản ánh chi tiết này vào các trường mô tả cảnh (`action_and_pose`, `current_outfit_description`, `environment_3_layers`, `lighting_and_mood`, `camera_framing`) mà vẫn trả về **STRICT JSON ONLY**.
+* **Validation & Retry:** `extractJsonObject()` lọc `<think>...</think>` và code fence; `validateOrchestratorOutput()` xác minh `character_id` & `matched_ref_id` khớp Registry. Tự động retry tối đa 1 lần kèm thông báo lỗi schema.
+
+### 6.2. Tầng 2: Deterministic Router & Context Builder
+* **`selectAutoRouteWorkflow(hasRefMax2Chars)`:** Lọc workflow đang bật có `routing.auto_route !== false`, sắp xếp theo `routing.priority` giảm dần, chọn theo `routing.rule` (`"has_ref_max_2_chars"` ưu tiên cao hơn `"fallback"`).
+* **`routeScene(scene, registry, { modeOverride })`:**
+
+| Điều kiện Cảnh | Workflow mặc định | Tham số mặc định | Payload nạp cho Tầng 3 (`worker_payload`) |
+| :--- | :--- | :--- | :--- |
+| `use_ref_recommended === false` **HOẶC** `0` ref khớp **HOẶC** `> 2` nhân vật | `anima_t2i` | `HYBRID`, `beta`, `CFG 4.0`, `30 steps` | Guide `t2i_guide_text`; nạp `identity_tags`, `current_outfit_description`, `has_custom_style`. Lưu `pinned_style_tags` để hậu xử lý. |
+| `1–2` nhân vật, có `≥ 1` ref, tất cả ref khớp trang phục | `anima_snapref_v3` | `Mode: Character & Style`, `Fidelity: 0.90`, `euler_ancestral_cfg_pp` + `beta`, `CFG 2.3`, `30 steps` | Guide `snapref_guide_text`; bỏ `identity_tags` của nhân vật có ref; `pinned_style_tags` chỉ giữ khi `Mode === "Character"`. |
+| `1–2` nhân vật, có ref nhưng đổi trang phục (`outfit_matches_ref === false`) | `anima_snapref_v3` | `Fidelity: 0.65`, `CFG 2.3`, `30 steps` | Bật `outfit_swap_mode: true`, giữ `current_outfit_description`, bỏ `identity_tags`. |
+| `2` nhân vật, chỉ `1` nhân vật có ref | `anima_snapref_v3` | `two_characters: true` | Nhân vật có ref (`has_ref: true`, `ref_slot: 1`) bỏ `identity_tags`; nhân vật không có ref giữ `identity_tags` + `current_outfit_description`. |
+
+### 6.3. Tầng 3: Worker Prompt Writer & Hậu xử lý
+* Chạy tuần tự từng cảnh (`runWorkerForScene()`). **Không bao giờ nhận `user_director_note` / OOC.**
+* **System Prompt:** `guideText` + `ACTIVE_CHECKPOINT` + (nếu `pinned_style_tags.length > 0`) khối `CUSTOM STYLE RULE` (yêu cầu không thêm `masterpiece` hay `@artist`) + `OUTPUT FORMAT` (`POSITIVE:` / `NEGATIVE:`, hoặc chỉ `POSITIVE:` nếu workflow không hỗ trợ negative / `natural_language`).
+* **Hậu xử lý (`parseWorkerOutput` + `applyPinnedStyleTags`):**
+  1. `stripCodeFences()` loại bỏ markdown fence nếu LLM lỡ bọc.
+  2. `stripScoreTags()` loại bỏ `score_*` cho các checkpoint nằm trong `strip_score_on` (mặc định `anima-aesthetic-v1.1`, `anima-2.9b-preview-v1`; bỏ qua với `natural_language`).
+  3. **`applyPinnedStyleTags()`:** Khi `pinned_style_tags` khác rỗng, tách tag top-level bằng `splitTopLevelTags()` (tôn trọng ngoặc `(...)` và escape `\`), loại bỏ `masterpiece` cùng mọi tag `@artist` trùng handle với style đã pin, sau đó **prepend nguyên văn** `pinned_style_tags` vào đầu khối tag đầu tiên (giữ nguyên các đoạn natural language phía sau `\n\n`).
+  4. Đếm số tag khối đầu tiên và cảnh báo trên UI nếu vượt `tag_limit` (`48` T2I / `40` SnapRef; bỏ qua với `natural_language`).
+* **Guide cục bộ:** `prompts/anima-t2i-en.txt` và `prompts/anima-snapref-en.txt` (nằm trong `.gitignore`) đã được chuẩn hóa format `POSITIVE:` / `NEGATIVE:` thuần, không code fence, không `RECOMMENDED NODE SETTINGS:`, khớp 100% với `parseWorkerOutput()`.
+
+---
+
+## 7. Đặc tả Dữ liệu & Lưu trữ
+
+### 7.1. Cấu hình Extension (`extensionSettings.anima_image`)
+| Khóa | Kiểu / Mặc định | Mô tả |
+| :--- | :--- | :--- |
+| `orchestrator_profile_id` | `string` (`""`) | Connection Profile cho Orchestrator (Tầng 1). |
+| `worker_profile_id` | `string` (`""`) | Connection Profile cho Worker (Tầng 3). |
+| `context_window_messages` | `number` (`4`, `0–20`) | Số tin nhắn liền trước đưa vào Orchestrator. |
+| `orchestrator_custom_note` | `string` (`""`) | Lời nhắc OOC mặc định cho Orchestrator (tự điền vào Preview Modal). |
+| `active_checkpoint` | `string` | 1 trong 4 checkpoint Anima (`anima-aesthetic-v1.1`, `Anima-2.9B-preview-v1`, `AnimaYume_v15_base`, `anima-base-v1.0`). |
+| `t2i_guide_text` | `string` (`""`) | Guide T2I (`anima-t2i-en.txt`). |
+| `snapref_guide_text` | `string` (`""`) | Guide SnapRef (`anima-snapref-en.txt`). |
+| `custom_guides` | `Record<string, string>` | Bộ guides động theo `guide_key` cho workflow custom (vd: MiniMax H3). |
+| `default_negative_prompt` | `string` | Negative prompt mặc định. |
+| `global_hide_images` | `boolean` (`false`) | Ẩn toàn bộ ảnh nhúng trong khung chat. |
+| `enable_notifications` | `boolean` (`false`) | Bật thông báo trình duyệt khi job nền xong ở tab nền. |
+| `test_mode` | `boolean` (`true`) | Trạng thái 1-tap `Test (nhanh)` ↔ `Prod (đẹp)`. |
+| `characters` | `CharacterRecord[]` | Danh bạ nhân vật (`id`, `name`, `st_avatar`, `aliases`, `identity_tags`, `character_definition`, `style_tags`, `refs[]`). |
+
+### 7.2. Schema Item Lưu trong Tin nhắn (`message.extra.anima_image`)
 ```json
 {
   "collapsed": false,
   "items": [
     {
-      "item_id": "uuid",
+      "item_id": "string (unique)",
+      "job_id": "string | null",
+      "output_node_id": "string | null",
+      "output_label": "string",
       "scene_index": 1,
-      "image_url": "/user/images/anima_gen/<chat_slug>/<timestamp>_<seed>_<hex>.png",
+      "image_url": "/user/images/anima_gen/<chat_slug>/<filename>.png",
+      "filename": "<filename>.png",
       "created_at": "ISO-8601 timestamp",
-      "workflow_type": "anima_t2i | anima_snapref_v3",
-      "characters": ["koharu", "mina"],
-      "refs_used": ["koharu_wamaid_a1b2c3.png"],
-      "snapref_params": {
-        "mode": "Character & Style",
-        "two_characters": true,
-        "fidelity": 0.90
-      },
-      "width": 512,
-      "height": 320,
-      "sampler": "euler_ancestral_cfg_pp",
+      "workflow_type": "anima_t2i | anima_snapref_v3 | <custom_id>",
+      "characters": ["char_id_1"],
+      "refs_used": ["ref_filename.png"],
+      "snapref_params": { "mode": "Character & Style", "two_characters": false, "fidelity": 0.9 },
+      "extra_params": {},
+      "init_image": "string",
+      "width": 832,
+      "height": 1216,
+      "sampler": "hybrid",
       "scheduler": "beta",
-      "cfg": 2.3,
+      "cfg": 4.0,
       "steps": 30,
       "seed": 123456789,
       "positive_prompt": "string",
@@ -192,270 +293,71 @@ Các Sampler Preset tích hợp sẵn trong UI:
 }
 ```
 
-### 4.4. Cấu trúc Thư mục Lưu trữ Cục bộ
-* Cấu hình bảo mật plugin: `plugins/anima-bridge/data/credentials.json`.
-* Workflow templates & node maps: `plugins/anima-bridge/data/workflows/`.
-* Ảnh tham chiếu: `plugins/anima-bridge/data/refs/`.
-* Ảnh sinh ra: `data/<user>/user/images/anima_gen/<chat_slug>/<filename>.png` (fallback `req.user?.directories?.userImages`).
+### 7.3. Cấu trúc Lưu trữ Cục bộ & Backup JSON
+* `plugins/anima-bridge/data/credentials.json` (`0o600`): Target URL, CF Token, timeouts, `max_concurrent_jobs`.
+* `plugins/anima-bridge/data/workflows/registry.json` + `<id>.json` + `<id>.map.json`.
+* `plugins/anima-bridge/data/refs/<filename>`: Ảnh tham chiếu nhân vật.
+* `plugins/anima-bridge/data/jobs.json`: Lịch sử hàng đợi nền (tối đa 100 job).
+* `data/<user>/user/images/anima_gen/<chat_slug>/<filename>.png`: Ảnh kết quả lưu bền vững.
+* **Backup & Restore JSON** (Settings → Accordion 6): Xuất/nhập (`merge` hoặc `replace`) gồm `characters`, `custom_guides`, `t2i_guide_text`, `snapref_guide_text`, `orchestrator_custom_note`, `default_negative_prompt`, `active_checkpoint`, `workflows[]` (profiles + `node_map`). **Tuyệt đối không chứa CF credentials.**
 
 ---
 
-## 5. Đặc tả Pipeline Xử lý 3 Tầng
+## 8. Đặc tả Giao diện Người dùng (UI/UX & Ràng buộc CSS/Mobile)
 
-Mọi lời gọi LLM ở Tầng 1 và Tầng 3 sử dụng `SillyTavern.getContext().ConnectionManagerRequestService.sendRequest()` trên Connection Profile đã chọn (`stream: false`, `extractData: true`, `includePreset: true`, `includeInstruct: false`).
+### 8.1. Các Màn hình Chính
+1. **Preview & Override Modal (`preview-modal.js`):**
+   * Header: Tiêu đề `Anima · Message #N`, nút 1 chạm `Test (nhanh)` ↔ `Prod (đẹp)`, nút **Thu nhỏ** (hiện khi đang chạy AI Pipeline — ẩn modal thành floating pill để tiếp tục chat), nút `Run AI`, nút `×`.
+   * Đoạn trích tin nhắn (`.anima-snippet`) + khung thu gọn **Lời nhắc kèm Điều phối (OOC)** (`.anima-ooc-box`, tự mở nếu có giá trị mặc định, có `Lưu mặc định` & `Xóa`, badge đếm ký tự).
+   * Thanh Scene Tabs (`Scene 1`, `+ Scene`) + form động theo `workflow.capabilities`, `size_mode`, `extra_params`, `init_image` (chọn từ ảnh chat / ref / upload máy), SnapRef controls, nút `Re-run` (Tầng 3), cảnh báo bảo vệ CU (`> 1.5MP` hoặc `node_map` chưa hợp lệ), `Dry-Run`, `Gửi chạy nền (N)`.
+2. **Inline Gallery, Gallery Drawer & Lightbox (`gallery.js`):**
+   * Inline Gallery cuối tin nhắn có corner pill tên workflow, nút `Info`, nút `Xóa` (xóa cả tin nhắn lẫn PNG trên ổ cứng).
+   * Gallery Drawer phân trang **24 ảnh/lần** + nút `Tải thêm`, lọc theo workflow chips & nhân vật.
+   * Lightbox hỗ trợ vuốt trái/phải trên cảm ứng, phím `ArrowLeft`/`ArrowRight`/`Escape`, copy riêng `POSITIVE`/`NEGATIVE`, và thanh **Quick Actions**: `Re-roll (seed mới)`, `Reuse Params`, `Thêm làm Ref`, `Gửi sang Workflow ▸` (đính kèm `init_image`), `Tới tin nhắn`, `Xóa`.
+3. **Settings Panel (`settings.js` — 6 Accordions `<details>`):**
+   1. *Kết nối ComfyUI & Cloudflare* (kèm `Max Concurrent Jobs`, Browser Notification toggle, mở Gallery/Jobs).
+   2. *Model & Hiển thị*.
+   3. *Multi-Workflow Manager* (tạo/clone/xóa workflow, upload API JSON, **Visual Node Mapper** + nút **Validate Map** + Raw JSON, `<datalist>` gợi ý Aspect Ratio / Sampler / Scheduler, ẩn/hiện defaults theo `size_mode`, giữ nguyên `cfg = 0`).
+   4. *LLM Pipeline & Guides* (Profiles, Context Window, **Lời nhắc mặc định cho Điều phối (OOC)**, 2 guides mặc định + Custom Guides Manager).
+   5. *Character Registry*.
+   6. *Backup & Restore JSON*.
 
-### 5.1. Tầng 1: Orchestrator LLM (Phân tích Cảnh & Trang phục)
-* **Đầu vào:** `target_message`, `recent_context` (tối đa `context_window_messages` tin nhắn liền trước, bỏ qua `is_system`), và `character_index` rút gọn (`id`, `name`, `aliases`, `character_definition` — tự fallback lấy từ ST Card nếu trống — và `refs` gồm `ref_id`, `wearing_note`).
-* **Đầu ra:** Strict JSON schema gồm mảng `scenes[]` (`scene_index`, `characters[]`, `use_ref_recommended`, `action_and_pose`, `environment_3_layers`, `lighting_and_mood`, `camera_framing`, `rating`).
-* **Validation & Retry:** `extractJsonObject()` loại bỏ `<think>...</think>` và markdown code fence; `validateOrchestratorOutput()` kiểm tra `character_id` và `matched_ref_id` khớp Registry. Tự retry tối đa 1 lần kèm thông báo lỗi schema cụ thể.
-
-### 5.2. Tầng 2: Deterministic Router & Context Builder
-
-| Điều kiện của Cảnh | Workflow | Tham số mặc định | Dữ liệu nạp vào Tầng 3 |
-| :--- | :--- | :--- | :--- |
-| `use_ref_recommended == false` **HOẶC** số nhân vật có `matched_ref_id` = `0` **HOẶC** tổng số nhân vật `> 2` | `anima_t2i` | `HYBRID`, `beta`, `CFG 4.0`, `30 steps` | Guide: `anima-t2i-en.txt`; nạp `identity_tags`, `style_tags`, `current_outfit_description`. |
-| `1–2` nhân vật, có `≥ 1` ref, tất cả ref khớp đồ (`outfit_matches_ref == true`) | `anima_snapref_v3` | `Mode: Character & Style`, `Fidelity: 0.90`, `euler_ancestral_cfg_pp` + `beta`, `CFG 2.3`, `30 steps` | Guide: `anima-snapref-en.txt`; bỏ `identity_tags` & `style_tags` của nhân vật có ref (giữ `style_tags` nếu `Mode = Character`). |
-| `1–2` nhân vật, có ref nhưng đổi đồ (`outfit_matches_ref == false`) | `anima_snapref_v3` | `Fidelity: 0.65`, `CFG 2.3`, `30 steps` | Bật `outfit_swap_mode: true`, bỏ `identity_tags`, nạp `current_outfit_description`. |
-| `2` nhân vật, chỉ `1` nhân vật có ref | `anima_snapref_v3` | `two_characters: true` | Nhân vật có ref bỏ `identity_tags`; nhân vật không có ref giữ `identity_tags` + `current_outfit_description`. |
-
-### 5.3. Tầng 3: Worker Prompt Writer LLM (Sinh Prompt)
-* Chạy tuần tự theo từng cảnh để tránh rate-limit / xung đột trạng thái của `ConnectionManagerRequestService`.
-* **System Prompt:** guide tương ứng + `ACTIVE_CHECKPOINT` + định dạng bắt buộc `POSITIVE:` / `NEGATIVE:`.
-* **Post-Processing Guardrails:**
-  * Loại bỏ tag `score_*` nếu checkpoint chứa `anima-aesthetic-v1.1` hoặc `anima-2.9b-preview-v1`.
-  * Đếm số tag trong khối tag đầu tiên của `POSITIVE`; hiển thị thanh **tag meter** và cảnh báo trực quan khi vượt `48` (T2I) hoặc `40` (SnapRef).
-  * Hỗ trợ **Re-run Worker Prompt** trực tiếp cho từng cảnh trong Preview Modal sau khi đổi workflow/ref/mode/fidelity.
-
----
-
-## 6. Đặc tả Giao diện Người dùng (UI/UX & Mobile-First)
-
-### 6.1. Cơ chế Tương tác & Thẩm mỹ
-* **Chủ đề:** Dark Studio đồng bộ biến `--SmartTheme*` của SillyTavern, phân biệt màu trực quan **Cyan (`#38bdf8`)** cho T2I và **Violet (`#a78bfa`)** cho SnapRef v3.
-* **Delegated Click (Capture Phase):** Mọi hành động chính (`.anima-trigger-btn`, `[data-anima-action="open-gallery"]`, `"open-lightbox"`, `"open-lightbox-gallery"`) được bắt tập trung tại `document.addEventListener("click", ..., true)` kèm `try/catch` và fallback theo index (`data-anima-idx`) cho ảnh cũ thiếu `item_id`.
-* **An toàn URL ảnh (`isSafeImageUrl`):** Yêu cầu prefix `/user/images/`, chặn `..` và `\`, cho phép ký tự an toàn gồm cả `%20`, khoảng trắng, `+`, `(`, `)`.
-* **Thông báo không chặn:** Toast notification (`showToast()`) tự ẩn sau 3s thay cho `alert()`.
-
-### 6.2. Preview & Override Modal
-* Thanh tabs ngang (`Scene 1`, `Scene 2`, ..., `+ Scene`), hỗ trợ checkbox chọn cảnh và hiển thị số lượng trực tiếp trên nút **`Generate (N)`**.
-* **Aspect Ratio preset chips 1 chạm:** `512×320 Test`, `832×1216 Dọc`, `1024×1024 Vuông`, `1216×832 Ngang` (mặc định tạo draft mới: `512×320`).
-* Khi đổi `two_characters`, bật/tắt trực tiếp `ref2Select.disabled` tại chỗ để giữ nguyên vị trí cuộn.
-* Thanh tiến trình mảnh (`anima-progress-track`) khi chạy AI Pipeline hoặc Generate.
-* Nút `Hủy job` dùng `AbortController` để hủy đồng thời HTTP request phía browser (cả LLM lẫn `/generate`) và gọi `POST /cancel/active` tới ComfyUI.
-* Nút `Dry-Run` hiển thị JSON payload và copy clipboard (có fallback `execCommand('copy')` cho HTTP LAN).
-
-### 6.3. Inline Message Gallery, Gallery Drawer & Lightbox
-* **Inline Message Gallery:** Container cuối tin nhắn có badge số ảnh, nút `Gallery`, `Ẩn/Hiện`, lưới ảnh kèm corner pill (`T2I` / `SnapRef`), nút `Info` và `Xóa`. Nhấn trực tiếp vào ảnh mở **Lightbox** (không mở tab mới `_blank`).
-* **Gallery Drawer:** Lọc theo **workflow chips** (`Tất cả`, `T2I`, `SnapRef v3`) và dropdown nhân vật.
-* **Lightbox:** Hiển thị `width×height`, seed, steps, CFG, sampler/scheduler, SnapRef params, refs; nút **Copy** riêng cho `POSITIVE` và `NEGATIVE`, **Mở ảnh gốc**, **Tới tin nhắn**, điều hướng **‹ / ›** (chuột + phím `ArrowLeft`/`ArrowRight`), nút đóng `×` cố định góc trên. Phím `Escape` đóng đúng lớp modal trên cùng.
-
-### 6.4. Settings Panel (5 Accordion `<details>`)
-1. **Kết nối ComfyUI & Cloudflare** (mặc định mở): có chấm trạng thái (`Online`/`Offline`/`No Plugin`), URL, CF Token, nút Lưu, Test Connection, Mở Gallery.
-2. **Model & Hiển thị**: checkpoint mặc định, negative prompt mặc định, ẩn toàn bộ ảnh trong chat.
-3. **Workflow Templates (Export API)**: badge số template đã nạp (`X/2`), upload JSON, sửa `node_map`, xem tóm tắt nodes.
-4. **LLM Pipeline & Guides**: badge profile đã chọn, Orchestrator/Worker Profile, context window, nạp/sửa 2 guide `.txt`.
-5. **Character Registry**: badge số nhân vật, liên kết ST Card (`st_avatar`) + nút "Nạp từ Card", upload nhiều ảnh ref có fallback `.is-broken` nếu ảnh bị xóa trên disk.
-
-### 6.5. Thiết kế Responsive & Điện thoại (`≤ 768px` / `≤ 640px` / `≤ 380px`)
-* Modal và Lightbox chuyển sang **bottom-sheet** full-width ở `≤ 640px`, bo góc trên `16px`, có `padding-bottom: max(12px, env(safe-area-inset-bottom))`, header & footer cố định.
-* **Sizing tường minh chống sụp chiều cao:** `.anima-modal-backdrop` (`z-index: 30000`) và `.anima-lightbox-backdrop` (`z-index: 31000`) dùng `position: fixed !important; top/right/bottom/left: 0; width: 100vw; height: 100vh; height: 100dvh;` thay cho `inset: 0` (tránh lỗi chiều cao `0px` trên Firefox / containing block đặc biệt khiến bottom-sheet bị đẩy ra ngoài tọa độ âm).
-* Khóa cuộn nền bằng `body.anima-modal-open { overflow: hidden !important; }` (không dùng `touch-action: none` để không chặn cuộn/chạm trong modal).
-* Thanh scene tabs trượt ngang 1 dòng (`overflow-x: auto; -webkit-overflow-scrolling: touch`).
-* Input/select/textarea đặt `font-size: 16px` ở `≤ 768px` để chặn iOS Safari auto-zoom.
-* Touch target tối thiểu `34px–42px`, lưới ảnh 2 cột trên điện thoại (1 cột nếu `< 380px`), `pointer-events: none` trên `<img>` bên trong button media.
+### 8.2. Quy tắc CSS & Mobile Bắt buộc (Tránh tái phát lỗi đã gặp)
+* **Backdrop full-viewport tường minh:** `.anima-modal-backdrop` (`z-index: 30000`), `.anima-lightbox-backdrop` (`z-index: 31000`), `.anima-job-drawer-backdrop` phải dùng `position: fixed !important; top: 0; right: 0; bottom: 0; left: 0; width: 100vw; height: 100vh; height: 100dvh; margin: 0; box-sizing: border-box;` (không dùng `inset: 0` đơn thuần vì Firefox/mobile có thể tính chiều cao `0px`).
+* **Override `[hidden]` bắt buộc:** Vì backdrop dùng `display: flex`, phải luôn giữ rule `.anima-modal-backdrop[hidden], .anima-lightbox-backdrop[hidden], .anima-job-drawer-backdrop[hidden] { display: none !important; }` để nút **Thu nhỏ** hoạt động đúng.
+* **Khóa cuộn nền an toàn:** `syncBodyScrollLock()` chỉ đếm backdrop đang mở (`:not([hidden])`); khóa bằng `body.anima-modal-open { overflow: hidden !important; }` và **không** gắn `touch-action: none` lên `body`.
+* **Chống bóp layout & auto-zoom mobile:** `.anima-modal-body > *, .anima-job-drawer-body > *` có `flex-shrink: 0`; các nút header dùng `white-space: nowrap !important`; input/select/textarea đặt `font-size: 16px !important` ở `@media (max-width: 768px)`; áp dụng `color-scheme: dark`.
+* **Delegated Click (Capture Phase):** Toàn bộ action chính được xử lý qua `document.addEventListener("click", handleDelegatedClick, true)` trong `extension/index.js` kèm `pointer-events: none` trên `<img>` trong button.
 
 ---
 
-## 7. Trạng thái Kiểm thử và Kiểm soát Tiêu thụ CU
+## 9. Kiểm thử, Debug & Ghi chú Vận hành cho Session Sau
 
-| Giai đoạn | Nội dung | Trạng thái |
+### 9.1. Công cụ Kiểm thử Cục bộ (0 CU)
+* **Chạy Mock ComfyUI:**
+  ```powershell
+  node mock-comfyui/mock-comfyui.mjs --port 8188 --delay 800
+  # Tùy chọn xác thực giả lập Cloudflare Access: --require-auth
+  ```
+* **Console Debug Handle trong trình duyệt (`window.__animaDebug`):**
+  Expose trực tiếp: `extractJsonObject`, `validateOrchestratorOutput`, `routeScene`, `parseWorkerOutput`, `getConnectionProfiles`, `buildOrchestratorMessages`, `runOrchestrator`, `runWorkerForScene`, `runFullPipeline`, `refreshWorkflows`, `openJobDrawer`, `fetchJobs`.
+* **Bộ kiểm tra tĩnh trước khi commit:**
+  1. `node --check` trên toàn bộ 16 file `.js`/`.mjs`.
+  2. Kiểm tra import/export hợp lệ & **0 vòng phụ thuộc (zero cycles)** trong `extension/`.
+  3. Kiểm tra cân bằng dấu ngoặc `{}` của `extension/style.css` (`balance === 0`, `min >= 0`).
+  4. Kiểm tra khớp phiên bản `manifest.json` và `EXT_VERSION` trong `constants.js`.
+
+### 9.2. Lưu ý Vận hành & Môi trường
+* **Áp dụng thay đổi:** Sửa file trong `server-plugin/` yêu cầu **khởi động lại SillyTavern**; sửa file trong `extension/` yêu cầu **hard refresh (`Ctrl+Shift+R`)**.
+* **Reset Built-in Workflows:** Nếu sửa `buildBuiltinWorkflows()` trên server mà đĩa đã có `plugins/anima-bridge/data/workflows/registry.json` cũ (và không có workflow custom cần giữ), xóa `registry.json` rồi khởi động lại ST để tự seed lại defaults sạch.
+* **Nạp lại Prompt Guides:** Khi chỉnh sửa file trong `prompts/`, phải vào **Settings → LLM Pipeline & Guides** nạp lại file `.txt` (extension không tự đọc file từ thư mục `prompts/`).
+* **Môi trường phát triển Windows:** Shell mặc định là Windows PowerShell 5.1 (không dùng `&&`/`||`, dùng `;` và kiểm tra `$?`).
+
+### 9.3. Trạng thái Kiểm thử & Hạng mục Mở (TBD)
+| Hạng mục | Trạng thái | Ghi chú cho Session sau |
 | :--- | :--- | :--- |
-| **Giai đoạn 1** | Local Mock ComfyUI Server (`mock-comfyui/mock-comfyui.mjs`, 0 CU) — kiểm thử trọn luồng từ ST → Bridge → Mock → Gallery → Reload F5. | **Đã hoàn thành** (cần bổ sung test cho các endpoint queue/multi-workflow ở Mục 9). |
-| **Giai đoạn 2** | Kiểm thử ngoại tuyến Orchestrator & Worker (0 CU) trên tối thiểu 10 tin nhắn mẫu (1–3 nhân vật, đổi đồ, đa cảnh, không có ref, `nsfw`). | **Chưa chốt báo cáo** (cần chạy lại & lưu bộ test). |
-| **Giai đoạn 3** | Kiểm định cách ly khỏi Main Chat API (DevTools Network, 0 CU). | **Chưa chốt báo cáo** (cần xác nhận trên bản `v0.4.0`). |
-| **Giai đoạn 4** | Kiểm thử live trên Colab (`https://colab.hfuwcsdev.id.vn`, CU tối thiểu). | **Đạt 1 phần:** `Anima T2I` live thành công (tag `v0.4.0-t2i-live` / commit `a426702`). Còn lại: live `Anima SnapRef v3` (1 và 2 nhân vật). |
-
----
-
-## 8. Các Hạng mục Phụ thuộc / Còn mở (TBD)
-1. **Xác minh thực tế SnapRef v3 trên Colab** (node mapping thực tế của `SnapRefSimple`, `ref_image_1/2`, `fidelity`, upload ảnh ref multipart).
-2. **Xác minh hành vi `ConnectionManagerRequestService.sendRequest()`** khi dùng đồng thời 2 Custom OpenAI-compatible Profiles khác API key trên phiên bản ST hiện tại.
-3. **Chốt chính xác danh sách `checkpoint_name`, `sampler_name`, `scheduler`** đang cài trên Colab (cho cả Anima và MiniMax H3).
-4. **Cấu hình Cloudflare Access Policy** (`Action = Service Auth`) cho domain Colab.
-
----
-
-## 9. Đặc tả Kiến trúc Nâng cấp (Lộ trình v0.5+)
-
-Phần này đặc tả các nâng cấp đã chốt yêu cầu sau `v0.4.0`, dựa trên nhu cầu thực tế từ các workflow mẫu trong `D:\Dev\example`:
-* `api_01_MiniMax_H3_Text_to_Image_2Pass_AntiAverage.json` *(2-pass Bone Structure → Target Aesthetic, `BasicGuider` No CFG, `PrimitiveStringMultiline`, `ResolutionSelector`, `SplitSigmas` 2 Euler + 4 LCM, `VAEDecodeTiled`, `PreviewImage`)*
-* `api_01_MiniMax_H3_Text_to_Image_MultiSampler.json` *(1 prompt → **3 nhánh output song song**: Custom Sampler, Dual `er_sde`, 1 Euler + 5 LCM; `BetaSamplingScheduler`, `PrimitiveBoolean` Enable PE?)*
-* `api_02_MiniMax_H3_Image_Edit_MultiSampler.json` *(**Image Edit** với `LoadImage` `<Picture 1>`, tự động tính size từ ảnh qua `ResizeImageMaskNode` + `GetImageSize` hoặc bật `Custom Size?` `ComfySwitchNode` → `ResolutionSelector`, **3 nhánh output song song**)*
-
-### 9.1. Multi-Workflow Engine (Hỗ trợ đa workflow & đa họ model)
-
-#### Các yêu cầu kỹ thuật rút ra từ workflow thực tế (`Anima` + `MiniMax H3`)
-1. **Không bắt buộc `negative_prompt` hay `CFG`:** MiniMax H3 dùng `BasicGuider` (No CFG) và `MiniMaxH3ImageConditioning` → cần cờ `capabilities.supports_negative_prompt` và `capabilities.supports_cfg`.
-2. **Prompt nằm ở nhiều loại node khác nhau & có thể nhiều prompt / workflow:** Không chỉ `CLIPTextEncode.text`, mà cả `PrimitiveStringMultiline.value` (vd: node `24` `user_prompt` + node `32` `Pass 1 Bone Structure` trong workflow 2-pass Anti-Average).
-3. **Định dạng prompt theo workflow (`prompt.format`):** Anima dùng `"tags"` (đếm tag, strip `score_*`); MiniMax H3 dùng `"natural_language"` (không đếm danbooru tag, không strip `score_*`, có thể tham chiếu `<Picture 1>`).
-4. **Đa chế độ kích thước (`size_mode`):**
-   * `"width_height"`: `EmptyLatentImage` (`width`, `height`).
-   * `"resolution_selector"`: `ResolutionSelector` (`aspect_ratio`, `megapixels`, `multiple`).
-   * `"auto_from_image"`: lấy kích thước từ ảnh đầu vào (`GetImageSize`), có thể kèm công tắc `custom_size` (`PrimitiveBoolean` + `ComfySwitchNode`) chuyển sang `ResolutionSelector`.
-5. **Đa nhánh output trong 1 lần chạy (`output_nodes[]`):** Workflow Multi-Sampler trả về **nhiều ảnh** (vd: Branch 1, Branch 2, Branch 3) trong `/history/{prompt_id}`. Server plugin phải thu thập **toàn bộ ảnh từ danh sách `output_nodes[]`** (kèm `label` từng nhánh) thay vì chỉ lấy `images[0]` đầu tiên.
-6. **Ảnh đầu vào cho Image Edit / Img2Img / Upscale (`init_image`):** Hỗ trợ chọn ảnh nguồn từ: (a) ảnh vừa tạo trong tin nhắn/Lightbox (**"Send to Workflow ▸"**), (b) ảnh ref trong Character Registry, hoặc (c) upload tạm từ thiết bị → plugin gửi lên ComfyUI `POST /upload/image` và map vào `LoadImage.image`.
-7. **Tách biệt họ model / defaults theo từng workflow:** Mỗi workflow tự quản lý `model_family` (`anima` / `minimax_h3` / `custom`), `guide_id`, `defaults` (`test` & `prod`) thay vì ép 1 `active_checkpoint` toàn cục.
-
-#### Schema `plugins/anima-bridge/data/workflows/registry.json`
-```json
-{
-  "schema_version": 2,
-  "default_t2i_id": "anima_t2i",
-  "workflows": [
-    {
-      "id": "minimax_h3_edit_multisampler",
-      "name": "MiniMax H3 — Image Edit (3 Branches)",
-      "short_label": "H3 Edit",
-      "model_family": "minimax_h3",
-      "category": "image_edit",
-      "badge_color": "#f59e0b",
-      "enabled": true,
-      "capabilities": {
-        "supports_negative_prompt": false,
-        "supports_cfg": false,
-        "supports_refs": true,
-        "max_refs": 1,
-        "supports_init_image": true,
-        "supports_mask": false,
-        "requires_ai_prompt": false
-      },
-      "size_mode": "auto_from_image",
-      "defaults": {
-        "aspect_ratio": "1:1 (Square)",
-        "megapixels": 2,
-        "test_megapixels": 1,
-        "steps": 6,
-        "sampler": "workflow_default",
-        "scheduler": "simple"
-      },
-      "prompt": {
-        "format": "natural_language",
-        "guide_key": "minimax_h3_edit_guide",
-        "tag_limit": null,
-        "strip_score_on": []
-      },
-      "routing": {
-        "auto_route": false,
-        "priority": 5,
-        "rule": "manual_only"
-      },
-      "workflow_file": "minimax_h3_edit_multisampler.json",
-      "node_map_file": "minimax_h3_edit_multisampler.map.json",
-      "output_nodes": [
-        { "node_id": "69", "label": "Branch 1 (Custom)" },
-        { "node_id": "80", "label": "Branch 2 (Dual er_sde)" },
-        { "node_id": "90", "label": "Branch 3 (1 Euler + 5 LCM)" }
-      ],
-      "extra_params": [
-        { "key": "custom_size", "label": "Custom Size? (OFF = giữ tỉ lệ ảnh gốc)", "type": "boolean", "default": false, "target": { "node_id": "92", "input_key": "value" } },
-        { "key": "enable_pe", "label": "Enable Prompt Enhancer?", "type": "boolean", "default": false, "target": { "node_id": "61", "input_key": "value" } },
-        { "key": "resize_mp", "label": "Resize Total MP", "type": "number", "min": 0.5, "max": 4, "step": 0.5, "default": 2, "target": { "node_id": "56", "input_key": "resize_type.megapixels" } }
-      ]
-    }
-  ]
-}
-```
-*(Ghi chú: đối với `api_01_MiniMax_H3_Text_to_Image_2Pass_AntiAverage.json`, khai báo `pass1_prompt` kiểu `textarea` trong `extra_params` map vào node `32.inputs.value`, và `positive_prompt` map vào node `24.inputs.value`.)*
-
-#### API Multi-Workflow bổ sung trên Server Plugin
-* `GET /workflows`: trả toàn bộ registry kèm `exists`, `node_count`, `node_map`, `nodes_summary`, `validation`.
-* `POST /workflows`: đăng ký hoặc clone workflow mới (slug `id` duy nhất).
-* `PUT /workflows/:id`: cập nhật metadata, `capabilities`, `size_mode`, `defaults`, `prompt`, `routing`, `output_nodes`, `extra_params`, `node_map`.
-* `DELETE /workflows/:id`: xóa workflow custom (chặn xóa nếu đang là `default_t2i_id` mà chưa đổi mặc định).
-* `POST /workflows/:id/upload`: upload `Export (API)` JSON cho workflow `:id`, tự `sanitizeApiWorkflow()` + `suggestNodeMap()` (mở rộng nhận diện `PrimitiveStringMultiline`, `PrimitiveBoolean`, `ResolutionSelector`, `LoadImage`, `BasicGuider`, `ResizeImageMaskNode`, đa `PreviewImage`).
-* `POST /workflows/:id/validate`: kiểm tra từng `node_id` / `input_key` (hỗ trợ cả key có dấu chấm như `resize_type.megapixels`) có tồn tại trong JSON hay không trước khi gửi lên Colab.
-* Tự động migrate `anima_t2i.json` & `anima_snapref_v3.json` hiện có sang `registry.json` trong lần khởi chạy đầu tiên.
-* Giữ alias `POST /workflows/upload` và `POST /workflows/map` cho tương thích ngược.
-
-#### UI Multi-Workflow
-* **Visual Node Mapper** trong Settings (thân thiện mobile): chọn `Node ID (class_type)` & `Input key` bằng dropdown + nút **Validate Map** xanh/đỏ từng dòng + toggle **Raw JSON**.
-* Preview Modal tự ẩn/hiện khối `NEGATIVE Prompt`, `CFG`, `Ref`, `Init Image`, `Size Mode` (`Width×Height` ↔ `ResolutionSelector` ↔ `Auto from Image`), và tự render `extra_params` (boolean, range, number, select, text, textarea).
-* **Guides Registry động**: quản lý nhiều guide `.txt` theo `guide_key` / `model_family`.
-* **LightBox Quick Action "Gửi sang Workflow ▸"**: chuyển thẳng 1 ảnh đã tạo vào workflow `Image Edit` / `Upscale` / `Variation` (gắn sẵn `init_image`).
-
----
-
-### 9.2. Background Job Queue (Chạy nền tại Server Plugin)
-
-Chuyển hàng đợi sinh ảnh sang Server Plugin (`server-plugin/anima-bridge/jobs.mjs`) để không mất tiến trình khi tắt màn hình điện thoại, chuyển app hoặc tải lại trang (F5).
-
-#### Sơ đồ luồng & trạng thái job
-```mermaid
-stateDiagram-v2
-    [*] --> queued: POST /jobs (202 Accepted)
-    queued --> uploading_refs: Worker lấy job
-    uploading_refs --> submitted: Upload ref / init_image xong
-    submitted --> running: POST /prompt -> prompt_id
-    running --> downloading: /history trả 1..N ảnh output
-    downloading --> completed: Lưu toàn bộ PNG vào user/images (attached=false)
-    queued --> cancelled: POST /jobs/:id/cancel
-    uploading_refs --> cancelled: Cancel requested
-    running --> cancelled: POST /queue delete / /interrupt
-    uploading_refs --> failed: Lỗi upload/ref
-    submitted --> failed: NODE_ERRORS / HTTP error
-    running --> failed: EXECUTION_ERROR / TIMEOUT
-    downloading --> failed: GET /view error
-    running --> interrupted: Server restart khi chưa xong
-```
-
-#### Yêu cầu kỹ thuật
-* **Persistence:** `plugins/anima-bridge/data/jobs.json` (ring buffer tối đa 100 job, ghi nguyên tử qua `.tmp` + `fs.renameSync`).
-* **Concurrency:** `max_concurrent_jobs` cấu hình trong `credentials.json` (mặc định **`1`** để bảo vệ VRAM và Compute Units trên Colab).
-* **Cancel theo đúng `job_id`:**
-  * `queued` → chuyển thẳng `cancelled`.
-  * `running` có `prompt_id` → gọi `POST /queue` (`{ delete: [prompt_id] }`), nếu đang chạy trên GPU thì gọi `POST /interrupt` và gắn cờ bỏ qua kết quả tải về.
-* **Khôi phục sau restart:** kiểm tra 1 lần `/history/{prompt_id}` cho các job đang `running` — nếu ComfyUI đã xong thì tải ảnh về, không thì đánh dấu `interrupted` để user bấm `Retry`.
-* **Hỗ trợ đa output trên mỗi job:** `result.images[]` chứa danh sách `1..N` ảnh (mỗi ảnh kèm `output_node_id`, `output_label`, `image_url`, `filename`).
-
-#### API Background Jobs
-| Method | Endpoint | Chức năng |
-| :--- | :--- | :--- |
-| `POST` | `/jobs` | Đưa 1 hoặc batch nhiều cảnh vào hàng đợi nền, trả `202 Accepted` ngay (`{ ok, job_ids }`). |
-| `GET` | `/jobs` | Lấy danh sách job (hỗ trợ lọc `chat_id`, `status`, `unattached=true`). |
-| `GET` | `/jobs/:id` | Chi tiết 1 job (`status`, `progress`, `elapsed_ms`, `queue_position`, `result`, `error`). |
-| `GET` | `/jobs/stream` | SSE stream gửi sự kiện `job_update` real-time (kèm fallback polling `2000ms` phía client). |
-| `POST` | `/jobs/:id/cancel` | Hủy chính xác 1 job. |
-| `POST` | `/jobs/:id/retry` | Tạo job mới từ payload của job lỗi/hủy/interrupted (tùy chọn `randomize_seed: true`). |
-| `POST` | `/jobs/:id/ack` | Xác nhận frontend đã gắn ảnh vào `message.extra.anima_image` (`attached: true`). |
-| `DELETE` | `/jobs/cleanup` | Xóa lịch sử các job kết thúc đã `attached`. |
-
-#### UX chạy nền phía Browser
-* **Preview Modal không khóa chat:** nút **`Gửi chạy nền (N)`** đẩy vào server queue rồi đóng modal ngay; khi đang chạy AI Pipeline (Tầng 1–3) có nút **Thu nhỏ** thành floating pill để người dùng vẫn cuộn/gõ chat được.
-* **Floating Job Tray (Mobile-friendly):** pill thu gọn góc dưới phải (tôn trọng `safe-area-inset-bottom`) hiển thị số job `running/queued` + badge lỗi; bấm mở **Job Drawer** (bottom-sheet ở `≤ 640px`) với nút `Hủy`, `Thử lại`, `Xem ảnh`, `Tới tin nhắn`.
-* **Idempotent Auto-Attach:** khi nhận job `completed` với `attached: false` và đúng `chat_id` đang mở, kiểm tra chưa tồn tại `item.job_id` → push toàn bộ `result.images[]` vào `msg.extra.anima_image.items`, gọi `persistChat()`, re-render inline gallery, báo Toast và gọi `POST /jobs/:id/ack`. Nếu hoàn tất ở chat khác thì giữ `attached: false` và tự gắn khi người dùng chuyển về chat đó (`CHAT_CHANGED`).
-* **Browser Notification (tùy chọn):** chỉ xin quyền thông báo khi người dùng chủ động bật trong Settings.
-
----
-
-### 9.3. Xóa file ảnh vật lý trên ổ cứng (Đã chốt yêu cầu)
-* Bổ sung endpoint trên Server Plugin:
-  * `DELETE /images/:chat_id/:filename` — kiểm tra path traversal (`sanitizeSlug(chat_id)` + regex filename + xác minh nằm trong `data/<user>/user/images/anima_gen/`), xóa file PNG trên ổ cứng (trả `200` kèm `{ ok: true, deleted: true }` hoặc `404` nếu file không còn tồn tại).
-* Hành vi trên UI khi bấm nút **Xóa** trên ảnh (trong tin nhắn / Lightbox / Gallery):
-  * Xác nhận rõ: xóa ảnh khỏi tin nhắn **và xóa file PNG trên ổ cứng**.
-  * Nếu ảnh được tạo từ job nền hay đa nhánh, chỉ xóa đúng file ảnh người dùng chọn (`filename`).
-  * Xóa khỏi `store.items` + gọi `persistChat()` + gọi `DELETE /images/:chat_id/:filename` (nếu server trả `404` thì vẫn coi là gỡ thành công khỏi tin nhắn và gửi thông báo).
-
----
-
-### 9.4. Lộ trình Các Nâng cấp Đề xuất Khác
-
-| Ưu tiên | Hạng mục | Lợi ích chính |
-| :--- | :--- | :--- |
-| **P1** | **Quick Actions trong Lightbox:** `Re-roll (seed mới)`, `Reuse Params` (nạp lại vào Preview Modal), `Thêm làm Ref` (lưu ảnh thành ref nhân vật trong 1 bước), `Gửi sang Workflow ▸` (Image Edit / Upscale). | Tối ưu thao tác lặp lại, đặc biệt tiện trên điện thoại. |
-| **P1** | **Chế độ Test ↔ Prod 1 chạm** theo từng workflow (tự chuyển giữa `test_width/height` hoặc `test_megapixels` ít steps vs cấu hình chất lượng cao). | Tiết kiệm Compute Units (CU) của Google Colab. |
-| **P1** | **Đồng bộ version** `manifest.json` (`0.1.0` → `0.5.0`) cùng `EXT_VERSION`. | Tránh nhầm lẫn phiên bản khi debug/cập nhật. |
-| **P2** | **Backup Import / Export JSON** (Character Registry + Workflow Registry & `node_map` + Guides, **loại trừ tuyệt đối CF Token**). | Dễ sao lưu & đồng bộ cấu hình giữa PC và các thiết bị khác. |
-| **P2** | **Phân trang Gallery** (load 24 ảnh/lần + "Tải thêm") & **Swipe trái/phải trong Lightbox** trên mobile. | Cuộn mượt khi 1 đoạn chat có > 100 ảnh. |
-| **P2** | **Cảnh báo bảo vệ CU trước khi gửi queue:** cảnh báo nếu ảnh `> 1.5MP` (trừ workflow chủ động cấu hình MP cao như MiniMax H3), nếu `node_map` chưa validate pass, hoặc nếu Colab/tunnel đang offline. | Tránh render lỗi/OOM tốn CU. |
-| **P3** | **Nâng cấp `mock-comfyui.mjs`:** bổ sung `/queue` (xem/xóa), `/interrupt`, giả lập đa output node (test Multi-Sampler), giả lập lỗi (`NODE_ERRORS`, `EXECUTION_ERROR`, `TIMEOUT`) và trễ biến thiên. | Test đầy đủ Background Queue & Multi-Workflow tại máy cục bộ (0 CU). |
-| **P3** | **Modularize `extension/index.js`** (~3,485 dòng) thành các ES module nhỏ (`api.js`, `workflows.js`, `jobs.js`, `pipeline.js`, `gallery.js`, `modal.js`, `settings.js`) sau khi xác nhận loader của ST hỗ trợ native ES module. | Dễ bảo trì và mở rộng lâu dài. |
+| Kiến trúc v0.5.0 (Modular ES Modules, Multi-Workflow Engine, Background Queue, Physical PNG Delete, OOC Director Note, Pinned Style Tags, Mobile UI) | **Đã hoàn thành & merge vào `main`** | Đã qua kiểm thử tĩnh, unit test pipeline/OOC/audit và integration test 0-CU với Mock ComfyUI. |
+| Live Colab: `Anima T2I` | **Đạt** | Đã xác minh live (`v0.4.0-t2i-live`), cần test lại trên `v0.5.0` Background Queue + Pinned Style + OOC Note. |
+| Live Colab: `Anima SnapRef v3` (1 & 2 nhân vật, `Character` vs `Character & Style`, `outfit_swap_mode`) | **Chưa chốt live** | Cần xác minh `SnapRefSimple` mapping & multipart upload ref thực tế trên Colab. |
+| Live Colab: `MiniMax H3` (T2I 2-Pass, T2I Multi-Sampler 3 nhánh, Image Edit Multi-Sampler) | **Chưa chốt live** | Đã pass integration test với Mock ComfyUI + JSON thực tế; cần test live trên Colab. |
+| Benchmark ngoại tuyến LLM (10 tin nhắn mẫu) & Kiểm định DevTools Network (cách ly Main Chat API) | **Chưa chốt báo cáo** | Chạy kiểm tra định kỳ khi thay đổi schema Orchestrator/Worker. |
