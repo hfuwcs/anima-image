@@ -1,6 +1,7 @@
 import {
   BUILTIN_WORKFLOW_FALLBACKS,
   CHECKPOINTS,
+  DEFAULT_GROUP1_LORA_PRESETS,
   DEFAULT_NEGATIVE_PROMPT,
   DEFAULT_ORCHESTRATOR_NOTE_PRESETS,
   EXT_KEY,
@@ -88,6 +89,15 @@ export function getSettings() {
   if (typeof s.debug_mode !== "boolean") s.debug_mode = false;
   if (s.group1_lora_mode !== "auto" && s.group1_lora_mode !== "off") {
     s.group1_lora_mode = "auto";
+  }
+  if (!Array.isArray(s.group1_lora_presets)) {
+    s.group1_lora_presets = DEFAULT_GROUP1_LORA_PRESETS.map((p) => ({
+      id: p.id,
+      name: p.name,
+      loras: Object.fromEntries(
+        Object.entries(p.loras).map(([k, v]) => [k, { ...v }]),
+      ),
+    }));
   }
   if (
     !s.custom_guides ||

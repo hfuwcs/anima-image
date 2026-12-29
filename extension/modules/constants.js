@@ -98,6 +98,61 @@ export const GROUP1_LORAS = [
   },
 ];
 
+export const DEFAULT_GROUP1_LORA_PRESETS = [
+  {
+    id: "combo_core_mp",
+    name: "combo_core_mp",
+    loras: {
+      highres_boost: { on: true, strength: 0.4 },
+      rendering_detailer: { on: true, strength: 0.35 },
+      context_detailer: { on: false, strength: 0.2 },
+      masterpiece_v51: { on: true, strength: 0.4 },
+      aesthetic_v12: { on: false, strength: 0.3 },
+      zoda_nsfw: { on: false, strength: 0.45 },
+      lighting_enhancer: { on: false, strength: 0.25 },
+    },
+  },
+  {
+    id: "combo_core_imp",
+    name: "combo_core_imp",
+    loras: {
+      highres_boost: { on: true, strength: 0.4 },
+      rendering_detailer: { on: true, strength: 0.35 },
+      context_detailer: { on: false, strength: 0.2 },
+      masterpiece_v51: { on: false, strength: 0.45 },
+      aesthetic_v12: { on: true, strength: 0.35 },
+      zoda_nsfw: { on: false, strength: 0.45 },
+      lighting_enhancer: { on: false, strength: 0.25 },
+    },
+  },
+  {
+    id: "combo_detail_duo",
+    name: "combo_detail_duo",
+    loras: {
+      highres_boost: { on: true, strength: 0.4 },
+      rendering_detailer: { on: true, strength: 0.35 },
+      context_detailer: { on: true, strength: 0.25 },
+      masterpiece_v51: { on: true, strength: 0.4 },
+      aesthetic_v12: { on: false, strength: 0.3 },
+      zoda_nsfw: { on: false, strength: 0.45 },
+      lighting_enhancer: { on: false, strength: 0.25 },
+    },
+  },
+  {
+    id: "combo_full_light",
+    name: "combo_full_light",
+    loras: {
+      highres_boost: { on: true, strength: 0.4 },
+      rendering_detailer: { on: true, strength: 0.35 },
+      context_detailer: { on: false, strength: 0.2 },
+      masterpiece_v51: { on: true, strength: 0.4 },
+      aesthetic_v12: { on: false, strength: 0.3 },
+      zoda_nsfw: { on: false, strength: 0.45 },
+      lighting_enhancer: { on: true, strength: 0.3 },
+    },
+  },
+];
+
 export const ANIMA_CHECKPOINT_GUIDANCE = {
   "anima-aesthetic-v1.1.safetensors":
     "Omit all score_* tags. Rich anime lighting and surface finish work natively without score tags.",

@@ -1761,6 +1761,102 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         sc.positive_prompt = assembled.positive;
       };
 
+      const loraPresets = Array.isArray(getSettings().group1_lora_presets)
+        ? getSettings().group1_lora_presets
+        : [];
+      const matchesLoraPreset = (preset) => {
+        if (!preset?.loras || typeof preset.loras !== "object") return false;
+        return GROUP1_LORAS.every((spec) => {
+          const cur = g1.loras[spec.key] || { on: false, strength: spec.default_strength };
+          const p = preset.loras[spec.key] || { on: false, strength: spec.default_strength };
+          const curOn = Boolean(cur.on);
+          const pOn = Boolean(p.on);
+          if (curOn !== pOn) return false;
+          if (!curOn) return true;
+          return Math.abs((Number(cur.strength) || 0) - (Number(p.strength) || 0)) < 0.005;
+        });
+      };
+      const matchedLoraPreset = sc.group1_lora_manual
+        ? loraPresets.find((p) => matchesLoraPreset(p)) || null
+        : null;
+      const allOffManual =
+        sc.group1_lora_manual &&
+        GROUP1_LORAS.every((spec) => !g1.loras[spec.key]?.on);
+
+      const presetBar = el("div", { className: "anima-chip-group anima-ooc-presets" });
+      presetBar.appendChild(
+        el("button", {
+          type: "button",
+          className: `anima-chip${!sc.group1_lora_manual && !is40b ? " is-active" : ""}`,
+          text: "Auto",
+          title: "Tự động cân chỉnh theo Checkpoint / Mode / Rating",
+          disabled: is40b,
+          onClick: () => {
+            sc.group1_lora_manual = false;
+            sc.group1_loras = null;
+            const next = computeSceneGroup1Loras(sc, wf);
+            sc.group1_loras = next.loras;
+            syncBlock1IfNeeded(next.loras);
+            markDirty();
+            renderSceneForm();
+          },
+        }),
+      );
+      presetBar.appendChild(
+        el("button", {
+          type: "button",
+          className: `anima-chip${allOffManual && !is40b ? " is-active" : ""}`,
+          text: "Off",
+          title: "Tắt toàn bộ Group 1 LoRAs cho cảnh này",
+          disabled: is40b,
+          onClick: () => {
+            const next = {};
+            for (const spec of GROUP1_LORAS) {
+              next[spec.key] = { on: false, strength: spec.default_strength };
+            }
+            sc.group1_loras = next;
+            sc.group1_lora_manual = true;
+            syncBlock1IfNeeded(next);
+            markDirty();
+            renderSceneForm();
+          },
+        }),
+      );
+      for (const preset of loraPresets) {
+        if (!preset?.name) continue;
+        const isActive = Boolean(matchedLoraPreset && matchedLoraPreset.id === preset.id);
+        const summary = GROUP1_LORAS.filter((s) => preset.loras?.[s.key]?.on)
+          .map((s) => `${s.key}=${preset.loras[s.key].strength}`)
+          .join(", ");
+        presetBar.appendChild(
+          el("button", {
+            type: "button",
+            className: `anima-chip${isActive && !is40b ? " is-active" : ""}`,
+            text: preset.name,
+            title: summary || preset.name,
+            disabled: is40b,
+            onClick: () => {
+              const next = {};
+              for (const spec of GROUP1_LORAS) {
+                const pSlot = preset.loras?.[spec.key];
+                next[spec.key] = {
+                  on: Boolean(pSlot?.on),
+                  strength: Number.isFinite(Number(pSlot?.strength))
+                    ? Math.round(Math.min(spec.max, Math.max(spec.min, Number(pSlot.strength))) * 100) / 100
+                    : spec.default_strength,
+                };
+              }
+              sc.group1_loras = next;
+              sc.group1_lora_manual = true;
+              syncBlock1IfNeeded(next);
+              markDirty();
+              renderSceneForm();
+            },
+          }),
+        );
+      }
+      loraBody.appendChild(presetBar);
+
       const rowsWrap = el("div", { className: "anima-lora-rows" });
       for (const spec of GROUP1_LORAS) {
         const state = g1.loras[spec.key] || {
@@ -1818,6 +1914,74 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       }
       loraBody.appendChild(rowsWrap);
 
+      const saveLoraPresetBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: "+ Lưu preset",
+        disabled: is40b,
+        onClick: async () => {
+          const rawName = await showPromptDialog({
+            title: "Lưu Preset Group 1 LoRAs",
+            message: "Đặt tên ngắn gọn cho combo LoRA hiện tại (vd: combo_my_style):",
+            placeholder: "combo_custom",
+            confirmText: "Lưu Preset",
+          });
+          const name = String(rawName || "").trim();
+          if (!name) return;
+          const s = getSettings();
+          if (!Array.isArray(s.group1_lora_presets)) {
+            s.group1_lora_presets = [];
+          }
+          const snapshot = {};
+          for (const spec of GROUP1_LORAS) {
+            const cur = g1.loras[spec.key] || { on: false, strength: spec.default_strength };
+            snapshot[spec.key] = { on: Boolean(cur.on), strength: Number(cur.strength) };
+          }
+          const existing = s.group1_lora_presets.find(
+            (p) => String(p?.name || "").trim().toLowerCase() === name.toLowerCase(),
+          );
+          if (existing) {
+            existing.loras = snapshot;
+            showToast(`Đã cập nhật preset LoRA "${existing.name}".`, "ok");
+          } else {
+            s.group1_lora_presets.push({
+              id: `lora_${slugify(name) || "combo"}_${Date.now().toString(36)}`,
+              name,
+              loras: snapshot,
+            });
+            showToast(`Đã lưu preset LoRA "${name}".`, "ok");
+          }
+          sc.group1_loras = snapshot;
+          sc.group1_lora_manual = true;
+          saveSettings();
+          renderSceneForm();
+        },
+      });
+
+      const delLoraPresetBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn anima-danger",
+        text: "Xóa preset",
+        hidden: !matchedLoraPreset,
+        onClick: async () => {
+          if (!matchedLoraPreset) return;
+          const ok = await showConfirmDialog({
+            title: "Xóa Preset LoRA?",
+            message: `Xóa preset "${matchedLoraPreset.name}"?`,
+            confirmText: "Xóa",
+            danger: true,
+          });
+          if (!ok) return;
+          const s = getSettings();
+          s.group1_lora_presets = (s.group1_lora_presets || []).filter(
+            (p) => p.id !== matchedLoraPreset.id,
+          );
+          saveSettings();
+          showToast(`Đã xóa preset "${matchedLoraPreset.name}".`, "ok");
+          renderSceneForm();
+        },
+      });
+
       const autoResetBtn = el("button", {
         type: "button",
         className: "anima-mini-btn",
@@ -1838,16 +2002,24 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         el("div", { className: "anima-ooc-footer" }, [
           el("span", {
             className: "anima-muted",
-            text: "Patch vào node Power Lora Loader (rgthree) nếu workflow có sẵn.",
+            text: "Patch vào Power Lora Loader (rgthree); bật Masterpiece v5.1 tự thêm very aesthetic.",
           }),
-          autoResetBtn,
+          el("div", { className: "anima-bar-actions" }, [
+            saveLoraPresetBtn,
+            delLoraPresetBtn,
+            autoResetBtn,
+          ]),
         ]),
       );
 
       formHost.appendChild(
-        el("details", { className: "anima-lora-box", open: is40b }, [
+        el("details", { className: "anima-lora-box", open: is40b || Boolean(matchedLoraPreset) }, [
           el("summary", { className: "anima-lora-summary" }, [
-            el("span", { text: "Group 1 Enhancer LoRAs" }),
+            el("span", {
+              text: matchedLoraPreset
+                ? `Group 1 Enhancer LoRAs · ${matchedLoraPreset.name}`
+                : "Group 1 Enhancer LoRAs",
+            }),
             loraBadge,
           ]),
           loraBody,

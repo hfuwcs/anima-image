@@ -502,6 +502,79 @@ export async function mountSettingsPanel() {
     },
   );
 
+  // Group 1 LoRA Presets Manager
+  const loraPresetsHost = el("div", { className: "anima-char-section" });
+  const renderLoraPresetsSettings = () => {
+    loraPresetsHost.textContent = "";
+    const presets = Array.isArray(settings.group1_lora_presets)
+      ? settings.group1_lora_presets
+      : [];
+    if (presets.length === 0) {
+      loraPresetsHost.appendChild(
+        el("span", {
+          className: "anima-muted",
+          text: "Chưa có preset combo LoRA nào (bấm + Lưu preset trong Preview Modal).",
+        }),
+      );
+      return;
+    }
+    presets.forEach((preset, idx) => {
+      const summary = Object.entries(preset.loras || {})
+        .filter(([, v]) => v && v.on)
+        .map(([k, v]) => `${k}=${v.strength}`)
+        .join(", ");
+      loraPresetsHost.appendChild(
+        el("div", { className: "anima-guide-card" }, [
+          el("div", { className: "anima-section-header" }, [
+            el("strong", { text: preset.name || `Combo #${idx + 1}` }),
+            el("div", { className: "anima-bar-actions" }, [
+              el("button", {
+                type: "button",
+                className: "anima-mini-btn",
+                text: "Đổi tên",
+                onClick: async () => {
+                  const nextName = await showPromptDialog({
+                    title: "Đổi tên Preset LoRA",
+                    defaultValue: preset.name || "",
+                    placeholder: "combo_custom",
+                    confirmText: "Lưu",
+                  });
+                  const clean = String(nextName || "").trim();
+                  if (!clean) return;
+                  preset.name = clean;
+                  saveSettings();
+                  renderLoraPresetsSettings();
+                },
+              }),
+              el("button", {
+                type: "button",
+                className: "anima-mini-btn anima-danger",
+                text: "Xóa",
+                onClick: async () => {
+                  const ok = await showConfirmDialog({
+                    title: "Xóa Preset LoRA?",
+                    message: `Xóa preset "${preset.name || idx + 1}"?`,
+                    confirmText: "Xóa",
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  settings.group1_lora_presets.splice(idx, 1);
+                  saveSettings();
+                  renderLoraPresetsSettings();
+                },
+              }),
+            ]),
+          ]),
+          el("span", {
+            className: "anima-muted anima-mono",
+            text: summary || "(Tắt tất cả LoRA)",
+          }),
+        ]),
+      );
+    });
+  };
+  renderLoraPresetsSettings();
+
   // --- Section 3: Multi-Workflow Manager ---
   const wfBadge = el("span", {
     className: "anima-accordion-badge",
@@ -2062,6 +2135,7 @@ export async function mountSettingsPanel() {
           orchestrator_note_presets: deepClone(
             settings.orchestrator_note_presets || [],
           ),
+          group1_lora_presets: deepClone(settings.group1_lora_presets || []),
           ux_settings: {
             confirm_run_ai: settings.confirm_run_ai !== false,
             auto_expand_ooc: Boolean(settings.auto_expand_ooc),
@@ -2117,6 +2191,7 @@ export async function mountSettingsPanel() {
           "snapref_guide_text",
           "orchestrator_custom_note",
           "orchestrator_note_presets",
+          "group1_lora_presets",
           "ux_settings",
           "default_negative_prompt",
           "active_checkpoint",
@@ -2188,6 +2263,27 @@ export async function mountSettingsPanel() {
             settings.orchestrator_note_presets = Array.from(byId.values());
           }
           renderOrchPresetsSettings();
+        }
+        if (Array.isArray(data.group1_lora_presets)) {
+          const cleanIncoming = data.group1_lora_presets
+            .filter((p) => p && typeof p === "object" && p.name && p.loras)
+            .map((p) => ({
+              id: String(
+                p.id || `lora_${slugify(p.name) || "combo"}_${Date.now().toString(36)}`,
+              ),
+              name: String(p.name).trim(),
+              loras: deepClone(p.loras),
+            }));
+          if (mode === "replace") {
+            settings.group1_lora_presets = cleanIncoming;
+          } else {
+            const byId = new Map(
+              (settings.group1_lora_presets || []).map((p) => [p.id, p]),
+            );
+            for (const p of cleanIncoming) byId.set(p.id, p);
+            settings.group1_lora_presets = Array.from(byId.values());
+          }
+          renderLoraPresetsSettings();
         }
         if (data.ux_settings && typeof data.ux_settings === "object") {
           const ux = data.ux_settings;
@@ -2293,6 +2389,7 @@ export async function mountSettingsPanel() {
   const modelAccordion = makeAccordion("Model & Hiển thị", modelBadge, [
     makeField("Active Checkpoint", ckptSelect),
     makeField("Group 1 Enhancer LoRAs (Anima 28-block)", group1LoraModeSelect),
+    loraPresetsHost,
     makeField("Default Negative Prompt", negInput),
     makeCheckboxRow(
       "Ẩn toàn bộ ảnh Anima trong khung chat",
