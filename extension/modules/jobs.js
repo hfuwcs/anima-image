@@ -93,6 +93,7 @@ function buildAttachedItem(job, img) {
         ? [...payload.refs]
         : [],
     snapref_params: result.snapref_params ?? payload.snapref_params ?? null,
+    group1_loras: result.group1_loras ?? payload.group1_loras ?? null,
     extra_params: result.extra_params ?? payload.extra_params ?? {},
     init_image: result.init_image ?? payload.init_image ?? "",
     width: img?.width ?? result.width ?? payload.width ?? null,

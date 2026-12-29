@@ -490,6 +490,18 @@ export async function mountSettingsPanel() {
     },
   });
 
+  const group1LoraModeSelect = makeSelectFromPairs(
+    [
+      ["auto", "Tự động cân chỉnh theo Checkpoint / Mode / Rating"],
+      ["off", "Tắt mặc định (chỉnh tay khi cần)"],
+    ],
+    settings.group1_lora_mode || "auto",
+    (val) => {
+      settings.group1_lora_mode = val === "off" ? "off" : "auto";
+      saveSettings();
+    },
+  );
+
   // --- Section 3: Multi-Workflow Manager ---
   const wfBadge = el("span", {
     className: "anima-accordion-badge",
@@ -2057,6 +2069,7 @@ export async function mountSettingsPanel() {
             auto_save_drafts: settings.auto_save_drafts !== false,
             confirm_delete_image: settings.confirm_delete_image !== false,
             debug_mode: Boolean(settings.debug_mode),
+            group1_lora_mode: settings.group1_lora_mode || "auto",
           },
           default_negative_prompt: settings.default_negative_prompt || "",
           active_checkpoint: settings.active_checkpoint || "",
@@ -2202,6 +2215,10 @@ export async function mountSettingsPanel() {
             settings.debug_mode = ux.debug_mode;
             debugModeCb.checked = ux.debug_mode;
           }
+          if (ux.group1_lora_mode === "auto" || ux.group1_lora_mode === "off") {
+            settings.group1_lora_mode = ux.group1_lora_mode;
+            group1LoraModeSelect.value = ux.group1_lora_mode;
+          }
         }
         if (typeof data.default_negative_prompt === "string") {
           settings.default_negative_prompt = data.default_negative_prompt;
@@ -2275,6 +2292,7 @@ export async function mountSettingsPanel() {
 
   const modelAccordion = makeAccordion("Model & Hiển thị", modelBadge, [
     makeField("Active Checkpoint", ckptSelect),
+    makeField("Group 1 Enhancer LoRAs (Anima 28-block)", group1LoraModeSelect),
     makeField("Default Negative Prompt", negInput),
     makeCheckboxRow(
       "Ẩn toàn bộ ảnh Anima trong khung chat",

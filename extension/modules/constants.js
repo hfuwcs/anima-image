@@ -10,6 +10,94 @@ export const CHECKPOINTS = [
   "anima-base-v1.0.safetensors",
 ];
 
+export function is40BlockAnimaCheckpoint(checkpointName) {
+  return String(checkpointName || "").toLowerCase().includes("2.9b");
+}
+
+export function isAestheticAnimaCheckpoint(checkpointName) {
+  return String(checkpointName || "").toLowerCase().includes("anima-aesthetic");
+}
+
+export const GROUP1_LORAS = [
+  {
+    key: "highres_boost",
+    label: "Highres / Aesthetic Boost v1.0",
+    default_filename: "anima-highres-aesthetic-boost.safetensors",
+    min: 0,
+    max: 0.8,
+    step: 0.05,
+    default_strength: 0.35,
+    requires_28_block: true,
+    triggers: [],
+  },
+  {
+    key: "rendering_detailer",
+    label: "Rendering Detailer (surfaces)",
+    default_filename: "rendering_detailer_base10-000400.safetensors",
+    min: -0.75,
+    max: 0.75,
+    step: 0.05,
+    default_strength: 0.25,
+    requires_28_block: true,
+    triggers: [],
+  },
+  {
+    key: "context_detailer",
+    label: "Context Detailer (scene objects)",
+    default_filename: "anima_context_detailer_base10.safetensors",
+    min: -0.75,
+    max: 0.75,
+    step: 0.05,
+    default_strength: 0.2,
+    requires_28_block: true,
+    triggers: [],
+  },
+  {
+    key: "masterpiece_v51",
+    label: "Masterpiece v5.1 (triggers: masterpiece, very aesthetic)",
+    default_filename: "anima-base-1-masterpiece-v51.safetensors",
+    min: 0,
+    max: 0.8,
+    step: 0.05,
+    default_strength: 0.45,
+    requires_28_block: true,
+    triggers: ["masterpiece", "very aesthetic"],
+  },
+  {
+    key: "aesthetic_v12",
+    label: "Aesthetic Improvement v1.2",
+    default_filename: "anima-aesthetic-improvement-v1.2.safetensors",
+    min: 0,
+    max: 0.7,
+    step: 0.05,
+    default_strength: 0.3,
+    requires_28_block: true,
+    triggers: [],
+  },
+  {
+    key: "zoda_nsfw",
+    label: "Zoda NSFW Detailer v3 (rating-gated)",
+    default_filename: "zoda_v3_anima.safetensors",
+    min: 0,
+    max: 0.85,
+    step: 0.05,
+    default_strength: 0.45,
+    requires_28_block: true,
+    triggers: [],
+  },
+  {
+    key: "lighting_enhancer",
+    label: "Lighting Atmosphere Enhancer (optional)",
+    default_filename: "lighting_base10-000100.safetensors",
+    min: 0,
+    max: 0.7,
+    step: 0.05,
+    default_strength: 0.25,
+    requires_28_block: true,
+    triggers: [],
+  },
+];
+
 export const ANIMA_CHECKPOINT_GUIDANCE = {
   "anima-aesthetic-v1.1.safetensors":
     "Omit all score_* tags. Rich anime lighting and surface finish work natively without score tags.",

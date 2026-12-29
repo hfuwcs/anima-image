@@ -13,6 +13,38 @@ const REGISTRY_FILE = "registry.json";
 const SCHEMA_VERSION = 2;
 const DEFAULT_T2I_ID = "anima_t2i";
 
+const GROUP1_LORA_SPECS = [
+  { key: "highres_boost", re: /highres.*aesthetic.*boost/i, min: 0, max: 0.8 },
+  { key: "rendering_detailer", re: /rendering_detailer/i, min: -0.75, max: 0.75 },
+  { key: "context_detailer", re: /context_detailer/i, min: -0.75, max: 0.75 },
+  { key: "masterpiece_v51", re: /masterpiece[-_]?v?51/i, min: 0, max: 0.8 },
+  { key: "aesthetic_v12", re: /aesthetic[-_]?improvement/i, min: 0, max: 0.7 },
+  { key: "zoda_nsfw", re: /zoda.*anima/i, min: 0, max: 0.85 },
+  { key: "lighting_enhancer", re: /lighting_base10|lighting.*enhancer/i, min: 0, max: 0.7 },
+];
+
+export function is40BlockAnimaCheckpoint(checkpointName) {
+  return String(checkpointName || "").toLowerCase().includes("2.9b");
+}
+
+export function matchGroup1LoraKey(filename) {
+  const s = String(filename || "").trim();
+  if (!s) return "";
+  for (const spec of GROUP1_LORA_SPECS) {
+    if (spec.re.test(s)) return spec.key;
+  }
+  return "";
+}
+
+function clampGroup1Strength(key, value, fallback = 0.4) {
+  const spec = GROUP1_LORA_SPECS.find((x) => x.key === key);
+  const num = Number(value);
+  const v = Number.isFinite(num) ? num : fallback;
+  const lo = spec ? spec.min : -1;
+  const hi = spec ? spec.max : 1;
+  return Math.round(Math.min(hi, Math.max(lo, v)) * 100) / 100;
+}
+
 export function atomicWriteJson(filePath, data) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -179,6 +211,7 @@ export function suggestNodeMap(wf, category = "t2i") {
     snapref_mode: { node_id: "", input_key: "" },
     snapref_two_char: { node_id: "", input_key: "" },
     snapref_fidelity: { node_id: "", input_key: "" },
+    power_lora_loader: null,
     output_node_id: "",
     output_nodes: [],
     extra_params: [],
@@ -188,6 +221,7 @@ export function suggestNodeMap(wf, category = "t2i") {
       supports_snapref: false,
       supports_init_image: false,
       supports_refs: false,
+      supports_group1_loras: false,
     },
   };
 
@@ -290,15 +324,38 @@ export function suggestNodeMap(wf, category = "t2i") {
       });
     }
 
+    if (type === "Power Lora Loader (rgthree)" && !map.power_lora_loader) {
+      const slots = [];
+      for (const [k, val] of Object.entries(inp)) {
+        if (!/^lora_\d+$/i.test(k) || !val || typeof val !== "object") continue;
+        const loraFile = String(val.lora || "").trim();
+        const key = matchGroup1LoraKey(loraFile);
+        slots.push({
+          input_key: k,
+          key: key || k,
+          lora: loraFile,
+          default_on: Boolean(val.on),
+          default_strength: Number.isFinite(Number(val.strength))
+            ? Number(val.strength)
+            : 0.4,
+        });
+      }
+      map.power_lora_loader = { node_id: id, slots };
+    }
+
     if (type === "SnapRefSimple") {
       hasSnapRef = true;
       const keys = Object.keys(inp);
       const findKey = (re) => keys.find((k) => re.test(k)) || "";
-      map.snapref_mode = { node_id: id, input_key: findKey(/mode/i) };
+      map.snapref_mode = { node_id: id, input_key: findKey(/^mode$/i) || findKey(/mode/i) };
       map.snapref_two_char = { node_id: id, input_key: findKey(/two.*char/i) };
       map.snapref_fidelity = {
         node_id: id,
-        input_key: findKey(/fidelity|weight|strength/i),
+        input_key:
+          findKey(/^fidelity$/i) ||
+          findKey(/fidelity/i) ||
+          findKey(/weight/i) ||
+          findKey(/^strength$/i),
       };
       const imgKeys = keys.filter((k) => /image|ref/i.test(k));
       if (imgKeys[0]) map.ref_image_1 = { node_id: id, input_key: imgKeys[0] };
@@ -420,6 +477,7 @@ export function suggestNodeMap(wf, category = "t2i") {
     supports_snapref: hasSnapRef || isSnapRefHint,
     supports_init_image: Boolean(isImageEditOrUpscale && map.init_image.node_id),
     supports_refs: hasSnapRef || Boolean(map.ref_image_1.node_id),
+    supports_group1_loras: Boolean(map.power_lora_loader?.node_id),
   };
 
   return map;
@@ -430,6 +488,7 @@ const NON_INPUT_MAP_KEYS = new Set([
   "output_nodes",
   "extra_params",
   "detected_capabilities",
+  "power_lora_loader",
 ]);
 
 function hasOwnInput(node, key) {
@@ -522,6 +581,31 @@ export function validateNodeMap(wf, nodeMap, profile = null) {
         field: `extra_params.${ep.key || "unknown"}`,
         message: `Extra param input key "${inputKey}" not found on node "${nodeId}"`,
       });
+    }
+  }
+
+  // Power Lora Loader (rgthree) validation
+  if (map.power_lora_loader && typeof map.power_lora_loader === "object") {
+    const loraNodeId = map.power_lora_loader.node_id
+      ? String(map.power_lora_loader.node_id)
+      : "";
+    if (loraNodeId && loraNodeId !== "TBD") {
+      const loraNode = graph[loraNodeId];
+      if (!loraNode) {
+        issues.push({
+          field: "power_lora_loader",
+          message: `Power Lora Loader node ID "${loraNodeId}" does not exist in workflow`,
+        });
+      } else if (Array.isArray(map.power_lora_loader.slots)) {
+        for (const slot of map.power_lora_loader.slots) {
+          if (slot?.input_key && !hasOwnInput(loraNode, slot.input_key)) {
+            issues.push({
+              field: `power_lora_loader.${slot.input_key}`,
+              message: `LoRA slot "${slot.input_key}" not found on node "${loraNodeId}"`,
+            });
+          }
+        }
+      }
     }
   }
 
@@ -629,7 +713,77 @@ export function applyNodeMap(
   }
   if (Array.isArray(uploadedRefs)) {
     if (uploadedRefs[0]) setNodeInput(graph, m.ref_image_1, fmtImg(uploadedRefs[0]));
-    if (uploadedRefs[1]) setNodeInput(graph, m.ref_image_2, fmtImg(uploadedRefs[1]));
+    if (uploadedRefs[1]) {
+      setNodeInput(graph, m.ref_image_2, fmtImg(uploadedRefs[1]));
+    } else if (
+      params.snapref_params &&
+      m.ref_image_2?.node_id &&
+      m.ref_image_2?.input_key
+    ) {
+      // Ensure stale reference_2 never leaks on 1-ref SnapRef scenes
+      setNodeInput(graph, m.ref_image_2, "none");
+    }
+  }
+
+  // Power Lora Loader (rgthree) — Group 1 Enhancer LoRAs + 40-block Anima-2.9B hard safety guard
+  let loraNodeId = m.power_lora_loader?.node_id
+    ? String(m.power_lora_loader.node_id)
+    : "";
+  if (!loraNodeId || !graph[loraNodeId]) {
+    const found = Object.entries(graph).find(
+      ([, n]) => n?.class_type === "Power Lora Loader (rgthree)",
+    );
+    loraNodeId = found ? String(found[0]) : "";
+  }
+  if (loraNodeId && graph[loraNodeId]?.inputs) {
+    const loraInputs = graph[loraNodeId].inputs;
+    const effectiveCkpt =
+      params.checkpoint_name ||
+      (m.checkpoint_name?.node_id && m.checkpoint_name?.input_key
+        ? graph[String(m.checkpoint_name.node_id)]?.inputs?.[
+            m.checkpoint_name.input_key
+          ]
+        : "");
+    const block40 = is40BlockAnimaCheckpoint(effectiveCkpt);
+    const desired =
+      params.group1_loras && typeof params.group1_loras === "object"
+        ? params.group1_loras
+        : null;
+
+    if (block40) {
+      let forcedOffCount = 0;
+      for (const [k, val] of Object.entries(loraInputs)) {
+        if (!/^lora_\d+$/i.test(k) || !val || typeof val !== "object") continue;
+        if (val.on) forcedOffCount++;
+        loraInputs[k] = { ...val, on: false };
+      }
+      if (
+        forcedOffCount > 0 ||
+        (desired && Object.values(desired).some((d) => d?.on))
+      ) {
+        console.warn(
+          `[anima-bridge] 40-block checkpoint "${effectiveCkpt}" detected: forced all 28-block Group 1 LoRA slots OFF on node ${loraNodeId}.`,
+        );
+      }
+    } else if (desired) {
+      for (const [k, val] of Object.entries(loraInputs)) {
+        if (!/^lora_\d+$/i.test(k) || !val || typeof val !== "object") continue;
+        const canonKey = matchGroup1LoraKey(val.lora);
+        const cfg = (canonKey && desired[canonKey]) || desired[k] || null;
+        if (!cfg || typeof cfg !== "object") continue;
+        const nextOn = Boolean(cfg.on);
+        const nextStrength = clampGroup1Strength(
+          canonKey,
+          cfg.strength,
+          Number.isFinite(Number(val.strength)) ? Number(val.strength) : 0.4,
+        );
+        loraInputs[k] = {
+          ...val,
+          on: nextOn,
+          strength: nextStrength,
+        };
+      }
+    }
   }
 
   // Extra params

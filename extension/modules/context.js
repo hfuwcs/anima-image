@@ -86,6 +86,9 @@ export function getSettings() {
   if (typeof s.confirm_delete_image !== "boolean")
     s.confirm_delete_image = true;
   if (typeof s.debug_mode !== "boolean") s.debug_mode = false;
+  if (s.group1_lora_mode !== "auto" && s.group1_lora_mode !== "off") {
+    s.group1_lora_mode = "auto";
+  }
   if (
     !s.custom_guides ||
     typeof s.custom_guides !== "object" ||

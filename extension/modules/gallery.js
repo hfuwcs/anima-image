@@ -333,6 +333,7 @@ function buildRerollPayload(item, mesId) {
     snapref_params: item.snapref_params
       ? { ...item.snapref_params }
       : undefined,
+    group1_loras: item.group1_loras ? { ...item.group1_loras } : undefined,
     extra_params:
       item.extra_params && typeof item.extra_params === "object"
         ? { ...item.extra_params }
@@ -388,6 +389,10 @@ function buildReuseDraft(item) {
   }
   if (item.extra_params && typeof item.extra_params === "object") {
     overrides.extra_params = { ...item.extra_params };
+  }
+  if (item.group1_loras && typeof item.group1_loras === "object") {
+    overrides.group1_loras = { ...item.group1_loras };
+    overrides.group1_lora_manual = true;
   }
 
   return createSceneDraft(
@@ -496,6 +501,16 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
         { full: true },
       ),
     );
+  }
+  if (item.group1_loras && typeof item.group1_loras === "object") {
+    const activeEntries = Object.entries(item.group1_loras)
+      .filter(([, v]) => v && v.on)
+      .map(([k, v]) => `${k}:${v.strength}`);
+    if (activeEntries.length > 0) {
+      metaChips.push(
+        makeMetaChip("Group 1 LoRAs", activeEntries.join(", "), { full: true }),
+      );
+    }
   }
   if (refsList.length > 0) {
     metaChips.push(makeMetaChip("Refs", refsList.join(", "), { full: true }));

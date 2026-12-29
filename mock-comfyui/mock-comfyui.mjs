@@ -352,6 +352,7 @@ function extractMetaFromPrompt(promptObj) {
     let scheduler = 'beta';
     let snapref_params = null;
     const uploaded_refs = [];
+    const active_loras = [];
     const output_node_ids = [];
     const output_node_titles = {};
     let hasSnapRef = false;
@@ -426,6 +427,12 @@ function extractMetaFromPrompt(promptObj) {
                 if (typeof inputs.image === 'string' && inputs.image.trim()) {
                     uploaded_refs.push(inputs.image.trim());
                 }
+            } else if (ct === 'Power Lora Loader (rgthree)') {
+                for (const [k, v] of Object.entries(inputs)) {
+                    if (/^lora_\d+$/i.test(k) && v && typeof v === 'object' && v.on) {
+                        active_loras.push({ slot: k, lora: v.lora, strength: v.strength });
+                    }
+                }
             } else if (ct === 'MiniMaxH3ImageConditioning') {
                 hasMiniMax = true;
             }
@@ -445,6 +452,7 @@ function extractMetaFromPrompt(promptObj) {
         sampler,
         scheduler,
         snapref_params,
+        active_loras,
         uploaded_refs,
         output_node_ids,
         output_node_titles,

@@ -1,9 +1,12 @@
 import {
   ANIMA_CHECKPOINT_GUIDANCE,
   DEFAULT_NEGATIVE_PROMPT,
+  GROUP1_LORAS,
   POS_RANK,
   SAMPLER_PRESETS,
   SCORE_STRIP_CKPTS,
+  is40BlockAnimaCheckpoint,
+  isAestheticAnimaCheckpoint,
 } from "./constants.js";
 import {
   countPromptTags,
@@ -15,7 +18,208 @@ import {
 } from "./context.js";
 import { getWorkflowById, getWorkflowList } from "./workflows.js";
 
-const VALID_RATINGS = new Set(["safe", "sensitive", "nsfw"]);
+const VALID_RATINGS = new Set(["safe", "sensitive", "nsfw", "explicit"]);
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+function clampSpecStrength(spec, value, fallback) {
+  const num = Number(value);
+  const v = Number.isFinite(num) ? num : fallback;
+  return round2(Math.min(spec.max, Math.max(spec.min, v)));
+}
+
+export function resolveGroup1Loras({
+  checkpoint = "",
+  workflowType = "",
+  isAnima = true,
+  isSnapRef = false,
+  snaprefMode = "Character & Style",
+  outfitSwapMode = false,
+  rating = "safe",
+  characterCount = 1,
+  hasCustomStyle = false,
+  width = 832,
+  height = 1216,
+  mode = undefined,
+  overrides = null,
+} = {}) {
+  const loras = {};
+  for (const spec of GROUP1_LORAS) {
+    loras[spec.key] = { on: false, strength: spec.default_strength };
+  }
+
+  const effectiveCkpt = checkpoint || getSettings().active_checkpoint || "";
+  if (!isAnima) {
+    return {
+      loras,
+      blocked_40_block: false,
+      warning: "",
+      stack_warning: "",
+      active_keys: [],
+      active_triggers: [],
+      detailer_active: false,
+      lighting_active: false,
+      effective_mode: "off",
+    };
+  }
+
+  if (is40BlockAnimaCheckpoint(effectiveCkpt)) {
+    return {
+      loras,
+      blocked_40_block: true,
+      warning:
+        "Anima-2.9B (40-block) không tương thích trực tiếp với Group 1 LoRA (28-block) — đã tự động tắt toàn bộ.",
+      stack_warning: "",
+      active_keys: [],
+      active_triggers: [],
+      detailer_active: false,
+      lighting_active: false,
+      effective_mode: "blocked",
+    };
+  }
+
+  const effectiveMode = mode || getSettings().group1_lora_mode || "auto";
+  const normRating = normalizeRating(rating);
+  const isHighRes =
+    Math.max(Number(width) || 0, Number(height) || 0) >= 1536 ||
+    (Number(width) || 0) * (Number(height) || 0) >= 1500000;
+  const isMultiChar = Number(characterCount) >= 2;
+  const ckptLower = String(effectiveCkpt).toLowerCase();
+  const isAesthetic = isAestheticAnimaCheckpoint(ckptLower);
+  const isYume = ckptLower.includes("animayume");
+  const isBase = !isAesthetic && !isYume;
+  const snapMode = String(snaprefMode || "Character & Style");
+  const snapActive =
+    Boolean(isSnapRef) || workflowType === "anima_snapref_v3";
+  const snapIdentityLocked = snapActive && snapMode !== "Style";
+
+  if (effectiveMode === "auto") {
+    // 1. Highres / Aesthetic Boost v1.0
+    if (snapActive) {
+      loras.highres_boost = {
+        on: true,
+        strength:
+          snapMode === "Style"
+            ? isHighRes
+              ? 0.45
+              : 0.3
+            : isHighRes
+              ? 0.4
+              : 0.25,
+      };
+    } else if (isAesthetic) {
+      loras.highres_boost = { on: true, strength: isHighRes ? 0.45 : 0.3 };
+    } else if (isYume) {
+      loras.highres_boost = { on: true, strength: isHighRes ? 0.5 : 0.35 };
+    } else {
+      loras.highres_boost = { on: true, strength: isHighRes ? 0.55 : 0.4 };
+    }
+
+    // 2. Rendering Detailer (surfaces) — light with res_multistep Pass 2 & multi-char
+    const detScale = isMultiChar ? 0.8 : 1;
+    if (snapActive) {
+      const baseDet = snapMode === "Style" || outfitSwapMode ? 0.2 : 0.15;
+      loras.rendering_detailer = {
+        on: true,
+        strength: round2(baseDet * detScale),
+      };
+    } else {
+      const baseDet = isBase ? 0.3 : 0.25;
+      loras.rendering_detailer = {
+        on: true,
+        strength: round2(baseDet * detScale),
+      };
+    }
+
+    // 3. Context Detailer — OFF by default (risks clutter with rich 3-layer prose + res_multistep)
+    loras.context_detailer = { on: false, strength: 0.2 };
+
+    // 4 & 5. Masterpiece v5.1 vs Aesthetic Improvement v1.2 (strictly non-stacking, OFF on Aesthetic / custom style / SnapRef)
+    if (!isAesthetic && !hasCustomStyle && !snapActive) {
+      if (isBase) {
+        loras.masterpiece_v51 = { on: true, strength: 0.45 };
+        loras.aesthetic_v12 = { on: false, strength: 0.3 };
+      } else if (isYume) {
+        loras.masterpiece_v51 = { on: false, strength: 0.45 };
+        loras.aesthetic_v12 = { on: true, strength: 0.3 };
+      }
+    }
+
+    // 6. Zoda NSFW Detailer v3 (strict rating gating)
+    if (normRating === "nsfw") {
+      loras.zoda_nsfw = {
+        on: true,
+        strength: snapIdentityLocked ? 0.35 : 0.45,
+      };
+    } else if (normRating === "explicit") {
+      loras.zoda_nsfw = {
+        on: true,
+        strength: snapIdentityLocked ? 0.45 : 0.6,
+      };
+    } else {
+      loras.zoda_nsfw = { on: false, strength: 0.45 };
+    }
+
+    // 7. Lighting Atmosphere Enhancer (optional — OFF by default)
+    loras.lighting_enhancer = { on: false, strength: 0.25 };
+  }
+
+  // Apply manual overrides (clamped to author ranges; 40-block was already blocked above)
+  if (overrides && typeof overrides === "object") {
+    for (const spec of GROUP1_LORAS) {
+      const ov = overrides[spec.key];
+      if (!ov || typeof ov !== "object") continue;
+      loras[spec.key] = {
+        on: Boolean(ov.on),
+        strength: clampSpecStrength(
+          spec,
+          ov.strength,
+          loras[spec.key].strength,
+        ),
+      };
+    }
+  }
+
+  const activeKeys = GROUP1_LORAS.filter((s) => loras[s.key]?.on).map(
+    (s) => s.key,
+  );
+  const activeTriggers = loras.masterpiece_v51.on
+    ? ["masterpiece", "very aesthetic"]
+    : [];
+
+  const warnings = [];
+  if (loras.masterpiece_v51.on && loras.aesthetic_v12.on) {
+    warnings.push(
+      "Đang bật cùng lúc Masterpiece v5.1 và Aesthetic Improvement v1.2 (dễ gắt màu/cứng mặt).",
+    );
+  }
+  if (loras.zoda_nsfw.on && normRating === "safe") {
+    warnings.push(
+      "Zoda NSFW v3 đang bật trên cảnh rating=safe (dễ lệch biểu cảm/bố cục).",
+    );
+  }
+  if (loras.lighting_enhancer.on && loras.lighting_enhancer.strength > 0.5) {
+    warnings.push(
+      "Lighting Enhancer > 0.5 có thể làm mềm nét và mờ hậu cảnh.",
+    );
+  }
+
+  return {
+    loras,
+    blocked_40_block: false,
+    warning: "",
+    stack_warning: warnings.join(" · "),
+    active_keys: activeKeys,
+    active_triggers: activeTriggers,
+    detailer_active: Boolean(
+      loras.rendering_detailer.on || loras.context_detailer.on,
+    ),
+    lighting_active: Boolean(loras.lighting_enhancer.on),
+    effective_mode: effectiveMode,
+  };
+}
 const NEGATIVE_PLACEHOLDERS = new Set([
   "none",
   "(none)",
@@ -280,6 +484,7 @@ export function routeScene(scene, registry, options = {}) {
 
   if (!isRefRoute) {
     const preset = SAMPLER_PRESETS[0];
+    const settings = getSettings();
     const pinnedStyleTags = isAnima
       ? Array.from(
           new Set(
@@ -289,6 +494,25 @@ export function routeScene(scene, registry, options = {}) {
           ),
         )
       : [];
+    const testMode = Boolean(settings.test_mode);
+    const estWidth = testMode
+      ? Number(wfDefaults.test_width) || 512
+      : Number(wfDefaults.width) || 832;
+    const estHeight = testMode
+      ? Number(wfDefaults.test_height) || 320
+      : Number(wfDefaults.height) || 1216;
+    const group1Meta = resolveGroup1Loras({
+      checkpoint: settings.active_checkpoint,
+      workflowType: wfId,
+      isAnima,
+      isSnapRef: false,
+      rating: baseEnv.rating,
+      characterCount: resolved.length,
+      hasCustomStyle: pinnedStyleTags.length > 0,
+      width: estWidth,
+      height: estHeight,
+      overrides: options.group1Overrides || null,
+    });
     return {
       scene_index: scene.scene_index || 1,
       workflow_type: wfId,
@@ -305,6 +529,8 @@ export function routeScene(scene, registry, options = {}) {
       rating: baseEnv.rating,
       character_count: resolved.length,
       snapref_params: null,
+      group1_loras: group1Meta.loras,
+      group1_meta: group1Meta,
       refs: [],
       character_ids: characterIds,
       pinned_style_tags: pinnedStyleTags,
@@ -380,6 +606,30 @@ export function routeScene(scene, registry, options = {}) {
     return entry;
   });
 
+  const settings = getSettings();
+  const testMode = Boolean(settings.test_mode);
+  const estWidth = testMode
+    ? Number(wfDefaults.test_width) || 512
+    : Number(wfDefaults.width) || 832;
+  const estHeight = testMode
+    ? Number(wfDefaults.test_height) || 320
+    : Number(wfDefaults.height) || 1216;
+  const outfitSwapMode = isStyleOnly ? false : !allRefsMatchOutfit;
+  const group1Meta = resolveGroup1Loras({
+    checkpoint: settings.active_checkpoint,
+    workflowType: wfId,
+    isAnima,
+    isSnapRef: supportsSnapRef,
+    snaprefMode: mode,
+    outfitSwapMode,
+    rating: baseEnv.rating,
+    characterCount: resolved.length,
+    hasCustomStyle: pinnedStyleTags.length > 0,
+    width: estWidth,
+    height: estHeight,
+    overrides: options.group1Overrides || null,
+  });
+
   return {
     scene_index: scene.scene_index || 1,
     workflow_type: wfId,
@@ -398,6 +648,8 @@ export function routeScene(scene, registry, options = {}) {
     snapref_params: supportsSnapRef
       ? { mode, two_characters: adapterTwoChars, fidelity }
       : null,
+    group1_loras: group1Meta.loras,
+    group1_meta: group1Meta,
     refs,
     character_ids: characterIds,
     pinned_style_tags: pinnedStyleTags,
@@ -407,7 +659,7 @@ export function routeScene(scene, registry, options = {}) {
         ? {
             snapref_mode: mode,
             two_characters: adapterTwoChars,
-            outfit_swap_mode: isStyleOnly ? false : !allRefsMatchOutfit,
+            outfit_swap_mode: outfitSwapMode,
           }
         : {}),
       ...(isAnima ? { has_custom_style: pinnedStyleTags.length > 0 } : {}),
@@ -674,7 +926,7 @@ export function buildOrchestratorMessages(mesId, options = {}) {
           },
           lighting_and_mood: "string",
           camera_framing: "string",
-          rating: "safe | sensitive | nsfw",
+          rating: "safe | sensitive | nsfw | explicit",
         },
       ],
     }),
@@ -783,6 +1035,7 @@ export function assembleAnimaPrompts({
   stripPatterns = SCORE_STRIP_CKPTS,
   baseNegative = undefined,
   supportsNegative = true,
+  group1Loras = null,
 } = {}) {
   const styles = Array.isArray(pinnedStyleTags)
     ? pinnedStyleTags.map((s) => String(s || "").trim()).filter(Boolean)
@@ -790,6 +1043,11 @@ export function assembleAnimaPrompts({
   const hasCustomStyle = styles.length > 0;
   const normRating = normalizeRating(rating);
   const lowerCkpt = String(activeCheckpoint || "").toLowerCase();
+  const is40Block = is40BlockAnimaCheckpoint(lowerCkpt);
+  const isAestheticCkpt = isAestheticAnimaCheckpoint(lowerCkpt);
+  const masterpieceLoraOn = Boolean(
+    !is40Block && group1Loras?.masterpiece_v51?.on,
+  );
   const patterns = Array.isArray(stripPatterns) ? stripPatterns : SCORE_STRIP_CKPTS;
   const shouldStripScore =
     patterns.length > 0 &&
@@ -821,6 +1079,7 @@ export function assembleAnimaPrompts({
     if (
       plain === "masterpiece" ||
       plain === "best quality" ||
+      plain === "very aesthetic" ||
       VALID_RATINGS.has(plain)
     ) {
       return false;
@@ -838,8 +1097,17 @@ export function assembleAnimaPrompts({
   });
 
   const prefix = hasCustomStyle
-    ? [...styles, "best quality", normRating]
-    : ["masterpiece", "best quality", normRating];
+    ? [
+        ...styles,
+        "best quality",
+        ...(masterpieceLoraOn ? ["very aesthetic"] : []),
+        normRating,
+      ]
+    : masterpieceLoraOn
+      ? ["masterpiece", "best quality", "very aesthetic", normRating]
+      : isAestheticCkpt
+        ? ["best quality", normRating]
+        : ["masterpiece", "best quality", normRating];
   const mergedFirst = [...prefix, ...keptPosTags].join(", ");
   const finalPositive = [mergedFirst, ...restParagraphs]
     .filter((p) => p !== "")
@@ -932,6 +1200,19 @@ export function buildWorkerMessages(routedScene) {
         "STYLE LOCK: User style tags are prepended automatically after your response. Do NOT write masterpiece or any @artist tags.",
       );
     }
+    const g1 = routedScene.group1_loras || null;
+    if (g1 && !is40BlockAnimaCheckpoint(activeCkpt)) {
+      if (g1.rendering_detailer?.on || g1.context_detailer?.on) {
+        extraSections.push(
+          "LORA_GUIDANCE: Detailer LoRA is active — stay toward the leaner half of the tag budget (<=36 T2I / <=32 SnapRef) and avoid redundant micro-texture clutter tags.",
+        );
+      }
+      if (g1.lighting_enhancer?.on) {
+        extraSections.push(
+          "LORA_GUIDANCE: Lighting LoRA is active — keep lighting tags concise (1-2 cues) and avoid heavy haze/fog/blur tags.",
+        );
+      }
+    }
   }
 
   const formatLines = omitNegative
@@ -1014,6 +1295,7 @@ export async function runWorkerForScene(routedScene, signal) {
       ? wf.prompt.strip_score_on
       : SCORE_STRIP_CKPTS,
     supportsNegative: wf?.capabilities?.supports_negative_prompt !== false,
+    group1Loras: routedScene.group1_loras || null,
   });
   const tagCount = countPromptTags(assembled.positive);
   const overLimit =

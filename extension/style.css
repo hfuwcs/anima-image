@@ -1976,6 +1976,79 @@ body.anima-modal-open {
     font-size: 0.74em;
 }
 
+.anima-lora-box {
+    border: 1px solid var(--anima-border);
+    border-radius: var(--anima-radius-md);
+    background: rgba(255, 255, 255, 0.025);
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.anima-lora-box[open] {
+    border-color: var(--anima-border-strong);
+}
+
+.anima-lora-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 0.84em;
+    font-weight: 600;
+}
+
+.anima-lora-summary::-webkit-details-marker {
+    display: none;
+}
+
+.anima-lora-summary:hover {
+    background: var(--anima-surface-hover);
+}
+
+.anima-lora-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.anima-lora-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.anima-lora-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px;
+    align-items: center;
+    gap: 8px;
+}
+
+.anima-lora-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8em;
+    cursor: pointer;
+    min-width: 0;
+}
+
+.anima-lora-label span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.anima-lora-strength {
+    padding: 4px 6px !important;
+    text-align: right;
+}
+
 .anima-mode-toggle {
     display: inline-flex;
     align-items: center;

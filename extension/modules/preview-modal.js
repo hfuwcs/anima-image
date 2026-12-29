@@ -1,9 +1,11 @@
 import {
   ASPECT_PRESETS,
   DEFAULT_NEGATIVE_PROMPT,
+  GROUP1_LORAS,
   PLUGIN_BASE,
   RESOLUTION_SELECTOR_RATIOS,
   SAMPLER_PRESETS,
+  is40BlockAnimaCheckpoint,
 } from "./constants.js";
 import {
   countPromptTags,
@@ -30,7 +32,13 @@ import {
   syncBodyScrollLock,
 } from "./dom.js";
 import { enqueueJobs, renderJobPill } from "./jobs.js";
-import { routeScene, runFullPipeline, runWorkerForScene } from "./pipeline.js";
+import {
+  assembleAnimaPrompts,
+  resolveGroup1Loras,
+  routeScene,
+  runFullPipeline,
+  runWorkerForScene,
+} from "./pipeline.js";
 import {
   clearSavedSceneDrafts,
   getSavedSceneDrafts,
@@ -218,6 +226,45 @@ function buildOrchDebugEntry(orchestrator) {
   };
 }
 
+function computeSceneGroup1Loras(sc, wf) {
+  const isAnima =
+    wf?.prompt?.format !== "natural_language" &&
+    (!wf?.model_family || wf.model_family === "anima");
+  const isSnapRef = wfSupportsSnapRef(wf);
+  const rawChars = sc.raw_scene?.characters;
+  const charCount =
+    Array.isArray(rawChars) && rawChars.length > 0
+      ? rawChars.length
+      : sc.two_characters
+        ? 2
+        : 1;
+  const rating = sc.rating || sc.raw_scene?.rating || "safe";
+  const outfitSwap = Boolean(
+    sc.raw_scene &&
+      Array.isArray(sc.raw_scene.characters) &&
+      sc.raw_scene.characters.some(
+        (c) => c.matched_ref_id && c.outfit_matches_ref === false,
+      ),
+  );
+  const hasCustomStyle = Boolean(
+    Array.isArray(sc.pinned_style_tags) && sc.pinned_style_tags.length > 0,
+  );
+  return resolveGroup1Loras({
+    checkpoint: getSettings().active_checkpoint,
+    workflowType: sc.workflow_type,
+    isAnima,
+    isSnapRef,
+    snaprefMode: sc.mode || "Character & Style",
+    outfitSwapMode: outfitSwap,
+    rating,
+    characterCount: charCount,
+    hasCustomStyle,
+    width: sc.width,
+    height: sc.height,
+    overrides: sc.group1_lora_manual ? sc.group1_loras : null,
+  });
+}
+
 function routedToSceneDraft(rawScene, routed, worker, orchestrator = null) {
   const wf = getWorkflowById(routed.workflow_type);
   const d = wf?.defaults || {};
@@ -253,6 +300,12 @@ function routedToSceneDraft(rawScene, routed, worker, orchestrator = null) {
     character_ids: Array.isArray(routed.character_ids)
       ? [...routed.character_ids]
       : [],
+    pinned_style_tags: Array.isArray(routed.pinned_style_tags)
+      ? [...routed.pinned_style_tags]
+      : [],
+    rating: routed.rating || rawScene?.rating || "safe",
+    group1_loras: routed.group1_loras ? { ...routed.group1_loras } : null,
+    group1_lora_manual: false,
     positive_prompt: worker.positive,
     negative_prompt: worker.negative,
     stripped_score_tags: worker.stripped_score_tags || [],
@@ -300,6 +353,7 @@ function buildRerunRouted(sc, allRefs, fallbackSnippet) {
     baseRaw.use_ref_recommended = false;
     const routed = routeScene(baseRaw, registry, {
       workflowIdOverride: sc.workflow_type,
+      group1Overrides: sc.group1_lora_manual ? sc.group1_loras : null,
     });
     routed.scene_index = sc.scene_index || 1;
     if (sc.workflow_type && routed.workflow_type !== sc.workflow_type) {
@@ -381,6 +435,7 @@ function buildRerunRouted(sc, allRefs, fallbackSnippet) {
     modeOverride: sc.mode,
     workflowIdOverride: sc.workflow_type,
     forceRefRoute: true,
+    group1Overrides: sc.group1_lora_manual ? sc.group1_loras : null,
   });
   routed.scene_index = sc.scene_index || 1;
   const adapterTwoChars =
@@ -994,6 +1049,9 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       sampler: scene.sampler || wf?.defaults?.sampler || "euler",
       scheduler: scene.scheduler || wf?.defaults?.scheduler || "normal",
       snapref_params: snaprefParams,
+      group1_loras: isAnimaFamily
+        ? computeSceneGroup1Loras(scene, wf).loras
+        : undefined,
       extra_params:
         scene.extra_params && typeof scene.extra_params === "object"
           ? { ...scene.extra_params }
@@ -1657,6 +1715,146 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       formHost.appendChild(extrasBox);
     }
 
+    // Group 1 Enhancer / Detailer LoRAs (Anima family only)
+    if (isAnimaFamily && wf?.prompt?.format !== "natural_language") {
+      const g1 = computeSceneGroup1Loras(sc, wf);
+      const is40b = g1.blocked_40_block || is40BlockAnimaCheckpoint(getSettings().active_checkpoint);
+      const activeCount = g1.active_keys.length;
+      const loraBadge = el("span", {
+        className: `anima-accordion-badge${is40b ? " is-err" : activeCount > 0 ? " is-ok" : ""}`,
+        text: is40b
+          ? "40-block OFF"
+          : sc.group1_lora_manual
+            ? `${activeCount} bật · Thủ công`
+            : `${activeCount} bật · Auto`,
+      });
+      const loraBody = el("div", { className: "anima-lora-body" });
+      if (g1.warning) {
+        loraBody.appendChild(
+          el("div", { className: "anima-cu-warn", text: `⚠ ${g1.warning}` }),
+        );
+      }
+      if (g1.stack_warning) {
+        loraBody.appendChild(
+          el("div", { className: "anima-cu-warn", text: `⚠ ${g1.stack_warning}` }),
+        );
+      }
+
+      const syncBlock1IfNeeded = (nextLoras) => {
+        const curPos = String(sc.positive_prompt || "").trim();
+        if (!curPos) return;
+        const assembled = assembleAnimaPrompts({
+          positive: curPos,
+          negative: sc.negative_prompt || "",
+          rating: sc.rating || sc.raw_scene?.rating || "safe",
+          pinnedStyleTags: sc.pinned_style_tags || [],
+          characterCount:
+            Array.isArray(sc.raw_scene?.characters) && sc.raw_scene.characters.length > 0
+              ? sc.raw_scene.characters.length
+              : sc.two_characters
+                ? 2
+                : 1,
+          activeCheckpoint: getSettings().active_checkpoint,
+          supportsNegative: false,
+          group1Loras: nextLoras,
+        });
+        sc.positive_prompt = assembled.positive;
+      };
+
+      const rowsWrap = el("div", { className: "anima-lora-rows" });
+      for (const spec of GROUP1_LORAS) {
+        const state = g1.loras[spec.key] || {
+          on: false,
+          strength: spec.default_strength,
+        };
+        const chk = el("input", {
+          type: "checkbox",
+          checked: Boolean(state.on) && !is40b,
+          disabled: is40b,
+        });
+        const strInput = el("input", {
+          type: "number",
+          className: "text_pole anima-lora-strength",
+          min: String(spec.min),
+          max: String(spec.max),
+          step: String(spec.step),
+          value: String(state.strength),
+          disabled: is40b || !state.on,
+        });
+
+        const applyManual = () => {
+          const base = computeSceneGroup1Loras(sc, wf).loras;
+          sc.group1_loras = { ...base };
+          sc.group1_lora_manual = true;
+          const nextNum = Number(strInput.value);
+          const clamped = Number.isFinite(nextNum)
+            ? Math.round(Math.min(spec.max, Math.max(spec.min, nextNum)) * 100) / 100
+            : spec.default_strength;
+          sc.group1_loras[spec.key] = {
+            on: chk.checked,
+            strength: clamped,
+          };
+          strInput.value = String(clamped);
+          strInput.disabled = is40b || !chk.checked;
+          if (spec.key === "masterpiece_v51") {
+            syncBlock1IfNeeded(sc.group1_loras);
+          }
+          markDirty();
+          renderSceneForm();
+        };
+
+        chk.addEventListener("change", applyManual);
+        strInput.addEventListener("change", applyManual);
+
+        rowsWrap.appendChild(
+          el("div", { className: "anima-lora-row" }, [
+            el("label", { className: "anima-lora-label" }, [
+              chk,
+              el("span", { text: spec.label }),
+            ]),
+            strInput,
+          ]),
+        );
+      }
+      loraBody.appendChild(rowsWrap);
+
+      const autoResetBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: "Tự động cân chỉnh",
+        disabled: is40b,
+        hidden: !sc.group1_lora_manual,
+        onClick: () => {
+          sc.group1_lora_manual = false;
+          sc.group1_loras = null;
+          const next = computeSceneGroup1Loras(sc, wf);
+          sc.group1_loras = next.loras;
+          syncBlock1IfNeeded(next.loras);
+          markDirty();
+          renderSceneForm();
+        },
+      });
+      loraBody.appendChild(
+        el("div", { className: "anima-ooc-footer" }, [
+          el("span", {
+            className: "anima-muted",
+            text: "Patch vào node Power Lora Loader (rgthree) nếu workflow có sẵn.",
+          }),
+          autoResetBtn,
+        ]),
+      );
+
+      formHost.appendChild(
+        el("details", { className: "anima-lora-box", open: is40b }, [
+          el("summary", { className: "anima-lora-summary" }, [
+            el("span", { text: "Group 1 Enhancer LoRAs" }),
+            loraBadge,
+          ]),
+          loraBody,
+        ]),
+      );
+    }
+
     // Sampler / Scheduler / CFG / Steps
     const markCustomPreset = () => {
       sc.preset_id = "custom";
@@ -1967,6 +2165,9 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           sc.negative_prompt = worker.negative;
           sc.character_ids = routed.character_ids || [];
           sc.stripped_score_tags = worker.stripped_score_tags || [];
+          sc.group1_loras = routed.group1_loras
+            ? { ...routed.group1_loras }
+            : sc.group1_loras;
           sc.debug_info = {
             ...(sc.debug_info || {}),
             checkpoint_name: getSettings().active_checkpoint || "",
