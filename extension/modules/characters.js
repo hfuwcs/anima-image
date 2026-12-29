@@ -12,7 +12,13 @@ import {
   saveSettings,
   slugify,
 } from "./context.js";
-import { el, makeCheckboxRow, makeField, showToast } from "./dom.js";
+import {
+  el,
+  makeCheckboxRow,
+  makeField,
+  showConfirmDialog,
+  showToast,
+} from "./dom.js";
 import { getEditingState, setEditingState } from "./state.js";
 
 export async function deleteRefFileOnServer(filename) {
@@ -23,7 +29,7 @@ export async function deleteRefFileOnServer(filename) {
   }).catch(() => {});
 }
 
-export function renderCharacterRegistry(host, onUpdate = null) {
+export function renderCharacterRegistry(host, onUpdate = null, opts = {}) {
   host.textContent = "";
   const settings = getSettings();
   const list = settings.characters;
@@ -41,6 +47,7 @@ export function renderCharacterRegistry(host, onUpdate = null) {
           setEditingState({
             isNew: true,
             originalId: null,
+            uploadedInSession: [],
             draft: {
               id: "",
               name: "",
@@ -52,7 +59,7 @@ export function renderCharacterRegistry(host, onUpdate = null) {
               refs: [],
             },
           });
-          renderCharacterRegistry(host, onUpdate);
+          renderCharacterRegistry(host, onUpdate, { scrollToEditor: true });
         },
       }),
     ]),
@@ -69,6 +76,9 @@ export function renderCharacterRegistry(host, onUpdate = null) {
     const listEl = el("div", { className: "anima-char-list" });
     for (const ch of list) {
       const refCount = Array.isArray(ch.refs) ? ch.refs.length : 0;
+      const firstValidRef = (ch.refs || []).find((r) =>
+        isSafeRefUrl(r?.filename),
+      );
       const linkedCard = ch.st_avatar ? getStCardByAvatar(ch.st_avatar) : null;
       const linkLabel = ch.st_avatar
         ? linkedCard
@@ -76,17 +86,38 @@ export function renderCharacterRegistry(host, onUpdate = null) {
           : "card: không tồn tại"
         : "chưa gắn card";
 
+      const avatarNode = firstValidRef
+        ? el("img", {
+            className: "anima-char-avatar",
+            src: `${PLUGIN_BASE}/refs/${encodeURIComponent(firstValidRef.filename)}`,
+            alt: ch.name || ch.id,
+            loading: "lazy",
+          })
+        : el("span", {
+            className: "anima-char-avatar is-fallback",
+            text: String(ch.name || ch.id || "?").trim().slice(0, 1).toUpperCase(),
+            "aria-hidden": "true",
+          });
+      if (avatarNode.tagName === "IMG") {
+        avatarNode.addEventListener("error", () => {
+          avatarNode.classList.add("is-broken");
+        });
+      }
+
       listEl.appendChild(
         el("div", { className: "anima-char-row" }, [
-          el("div", { className: "anima-char-info" }, [
-            el("span", {
-              className: "anima-char-name",
-              text: ch.name || ch.id,
-            }),
-            el("span", {
-              className: "anima-char-sub",
-              text: `${ch.id} · ${refCount} ref · ${linkLabel}`,
-            }),
+          el("div", { className: "anima-char-lead" }, [
+            avatarNode,
+            el("div", { className: "anima-char-info" }, [
+              el("span", {
+                className: "anima-char-name",
+                text: ch.name || ch.id,
+              }),
+              el("span", {
+                className: "anima-char-sub",
+                text: `${ch.id} · ${refCount} ref · ${linkLabel}`,
+              }),
+            ]),
           ]),
           el("div", { className: "anima-bar-actions" }, [
             el("button", {
@@ -97,6 +128,7 @@ export function renderCharacterRegistry(host, onUpdate = null) {
                 setEditingState({
                   isNew: false,
                   originalId: ch.id,
+                  uploadedInSession: [],
                   draft: {
                     ...ch,
                     st_avatar: ch.st_avatar || "",
@@ -106,7 +138,7 @@ export function renderCharacterRegistry(host, onUpdate = null) {
                       : [],
                   },
                 });
-                renderCharacterRegistry(host, onUpdate);
+                renderCharacterRegistry(host, onUpdate, { scrollToEditor: true });
               },
             }),
             el("button", {
@@ -114,10 +146,13 @@ export function renderCharacterRegistry(host, onUpdate = null) {
               className: "anima-mini-btn anima-danger",
               text: "Xóa",
               onClick: async () => {
-                if (
-                  !confirm(`Xóa nhân vật "${ch.name}" và các ảnh ref đi kèm?`)
-                )
-                  return;
+                const ok = await showConfirmDialog({
+                  title: "Xóa nhân vật?",
+                  message: `Xóa nhân vật "${ch.name || ch.id}" và toàn bộ ảnh ref đi kèm?`,
+                  confirmText: "Xóa nhân vật",
+                  danger: true,
+                });
+                if (!ok) return;
                 for (const r of ch.refs || []) {
                   await deleteRefFileOnServer(r.filename);
                 }
@@ -141,6 +176,9 @@ export function renderCharacterRegistry(host, onUpdate = null) {
 
   const editingState = getEditingState();
   if (!editingState) return;
+  if (!Array.isArray(editingState.uploadedInSession)) {
+    editingState.uploadedInSession = [];
+  }
 
   const d = editingState.draft;
   const nameInput = el("input", {
@@ -284,9 +322,19 @@ export function renderCharacterRegistry(host, onUpdate = null) {
                 className: "anima-mini-btn anima-danger",
                 text: "Xóa",
                 onClick: async () => {
-                  if (!confirm("Xóa ảnh ref này?")) return;
+                  const ok = await showConfirmDialog({
+                    title: "Xóa ảnh Ref?",
+                    message: `Xóa ảnh ref "${ref.ref_id}" khỏi nhân vật và ổ cứng?`,
+                    confirmText: "Xóa Ref",
+                    danger: true,
+                  });
+                  if (!ok) return;
                   await deleteRefFileOnServer(ref.filename);
                   d.refs = d.refs.filter((r) => r.filename !== ref.filename);
+                  editingState.uploadedInSession =
+                    editingState.uploadedInSession.filter(
+                      (fn) => fn !== ref.filename,
+                    );
                   if (!editingState.isNew) {
                     const existing = settings.characters.find(
                       (c) => c.id === editingState.originalId,
@@ -340,6 +388,7 @@ export function renderCharacterRegistry(host, onUpdate = null) {
             wearing_note: "",
             has_target_style: true,
           });
+          editingState.uploadedInSession.push(data.filename);
           renderRefs();
           statusEl.className = "anima-status is-ok";
           statusEl.textContent = `Đã upload ref: ${data.filename}`;
@@ -351,78 +400,91 @@ export function renderCharacterRegistry(host, onUpdate = null) {
     },
   });
 
-  host.appendChild(
-    el("div", { className: "anima-char-editor" }, [
-      el("strong", {
-        text: editingState.isNew
-          ? "Thêm nhân vật mới"
-          : `Chỉnh sửa: ${editingState.originalId}`,
-      }),
-      el("div", { className: "anima-card-bind-row" }, [
-        makeField("Liên kết ST Card (tùy chọn)", cardSelect),
-        pullCardBtn,
-      ]),
-      makeField("Tên nhân vật", nameInput),
-      makeField("Slug ID", idInput),
-      makeField("Aliases (phân cách dấu phẩy)", aliasesInput),
-      makeField("Identity tags (bất biến, KHÔNG đồ)", identityArea),
-      makeField("Character definition", defArea),
-      makeField("Style tags (tùy chọn)", styleArea),
-      makeField("Upload ảnh Ref (PNG/JPG/WebP ≤ 10MB)", fileInput),
-      refsContainer,
-      statusEl,
-      el("div", { className: "anima-settings-actions" }, [
-        el("button", {
-          type: "button",
-          className: "menu_button anima-primary",
-          text: "Lưu nhân vật",
-          onClick: () => {
-            syncDraftText();
-            if (!d.name) {
-              statusEl.className = "anima-status is-err";
-              statusEl.textContent = "Cần nhập tên nhân vật.";
-              return;
-            }
-            if (!d.id) d.id = slugify(d.name);
-            if (!d.id) {
-              statusEl.className = "anima-status is-err";
-              statusEl.textContent = "Slug ID không hợp lệ.";
-              return;
-            }
-            const conflict = settings.characters.find(
-              (c) => c.id === d.id && c.id !== editingState.originalId,
-            );
-            if (conflict) {
-              statusEl.className = "anima-status is-err";
-              statusEl.textContent = `ID "${d.id}" đã tồn tại.`;
-              return;
-            }
-            const record = { ...d };
-            if (editingState.isNew) {
-              settings.characters.push(record);
-            } else {
-              const idx = settings.characters.findIndex(
-                (c) => c.id === editingState.originalId,
-              );
-              if (idx >= 0) settings.characters[idx] = record;
-              else settings.characters.push(record);
-            }
-            saveSettings();
-            setEditingState(null);
-            renderCharacterRegistry(host, onUpdate);
-            showToast(`Đã lưu nhân vật "${record.name}".`, "ok");
-          },
-        }),
-        el("button", {
-          type: "button",
-          className: "menu_button",
-          text: "Đóng",
-          onClick: () => {
-            setEditingState(null);
-            renderCharacterRegistry(host, onUpdate);
-          },
-        }),
-      ]),
+  const editorEl = el("div", { className: "anima-char-editor" }, [
+    el("strong", {
+      text: editingState.isNew
+        ? "Thêm nhân vật mới"
+        : `Chỉnh sửa: ${editingState.originalId}`,
+    }),
+    el("div", { className: "anima-card-bind-row" }, [
+      makeField("Liên kết ST Card (tùy chọn)", cardSelect),
+      pullCardBtn,
     ]),
-  );
+    makeField("Tên nhân vật", nameInput),
+    makeField("Slug ID", idInput),
+    makeField("Aliases (phân cách dấu phẩy)", aliasesInput),
+    makeField("Identity tags (bất biến, KHÔNG đồ)", identityArea),
+    makeField("Character definition", defArea),
+    makeField("Style tags (tùy chọn)", styleArea),
+    makeField("Upload ảnh Ref (PNG/JPG/WebP ≤ 10MB)", fileInput),
+    refsContainer,
+    statusEl,
+    el("div", { className: "anima-settings-actions" }, [
+      el("button", {
+        type: "button",
+        className: "menu_button anima-primary",
+        text: "Lưu nhân vật",
+        onClick: () => {
+          syncDraftText();
+          if (!d.name) {
+            statusEl.className = "anima-status is-err";
+            statusEl.textContent = "Cần nhập tên nhân vật.";
+            return;
+          }
+          if (!d.id) d.id = slugify(d.name);
+          if (!d.id) {
+            statusEl.className = "anima-status is-err";
+            statusEl.textContent = "Slug ID không hợp lệ.";
+            return;
+          }
+          const conflict = settings.characters.find(
+            (c) => c.id === d.id && c.id !== editingState.originalId,
+          );
+          if (conflict) {
+            statusEl.className = "anima-status is-err";
+            statusEl.textContent = `ID "${d.id}" đã tồn tại.`;
+            return;
+          }
+          const record = { ...d };
+          if (editingState.isNew) {
+            settings.characters.push(record);
+          } else {
+            const idx = settings.characters.findIndex(
+              (c) => c.id === editingState.originalId,
+            );
+            if (idx >= 0) settings.characters[idx] = record;
+            else settings.characters.push(record);
+          }
+          saveSettings();
+          setEditingState(null);
+          renderCharacterRegistry(host, onUpdate);
+          showToast(`Đã lưu nhân vật "${record.name}".`, "ok");
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "menu_button",
+        text: "Đóng",
+        onClick: async () => {
+          const orphanRefs = Array.isArray(editingState.uploadedInSession)
+            ? [...editingState.uploadedInSession]
+            : [];
+          if (orphanRefs.length > 0) {
+            for (const fn of orphanRefs) {
+              await deleteRefFileOnServer(fn);
+            }
+          }
+          setEditingState(null);
+          renderCharacterRegistry(host, onUpdate);
+        },
+      }),
+    ]),
+  ]);
+
+  host.appendChild(editorEl);
+  if (opts?.scrollToEditor) {
+    requestAnimationFrame(() => {
+      editorEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
 }

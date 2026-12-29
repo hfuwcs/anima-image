@@ -413,15 +413,21 @@ export function initJobSync() {
 export function renderJobPill() {
   const state = getJobsState();
   const minimized = getMinimizedModal();
-  const failedCount = (state.jobs || []).filter((j) =>
+  const allJobs = Array.isArray(state.jobs) ? state.jobs : [];
+  const failedCount = allJobs.filter((j) =>
     FAILED_STATUSES.has(j?.status),
+  ).length;
+  const unattachedCount = allJobs.filter(
+    (j) => j?.status === "completed" && !isJobAttached(j),
   ).length;
   const activeCount = state.active_count || 0;
   const queuedCount = state.queued_count || 0;
   const totalLive = activeCount + queuedCount;
+  const shouldShowJobPill =
+    totalLive > 0 || failedCount > 0 || unattachedCount > 0;
 
   const existingPill = document.querySelector(".anima-job-pill-wrap");
-  if (!minimized && totalLive === 0 && failedCount === 0 && state.jobs.length === 0) {
+  if (!minimized && !shouldShowJobPill) {
     existingPill?.remove();
     return;
   }
@@ -456,21 +462,29 @@ export function renderJobPill() {
     wrap.appendChild(minPill);
   }
 
-  if (totalLive > 0 || failedCount > 0 || state.jobs.length > 0) {
+  if (shouldShowJobPill) {
     const parts = [];
     if (activeCount > 0) parts.push(`${activeCount} chạy`);
     if (queuedCount > 0) parts.push(`${queuedCount} chờ`);
+    if (parts.length === 0 && unattachedCount > 0) {
+      parts.push(`${unattachedCount} ảnh mới`);
+    }
     const label =
       parts.length > 0
         ? parts.join(" · ")
-        : failedCount > 0
-          ? `${failedCount} lỗi`
-          : `Jobs (${state.jobs.length})`;
+        : `${failedCount} lỗi`;
 
     const children = [];
     if (totalLive > 0) {
       children.push(
         el("span", { className: "anima-spinner", "aria-hidden": "true" }),
+      );
+    } else if (unattachedCount > 0) {
+      children.push(
+        el("span", {
+          className: "anima-job-pill-dot is-ok",
+          "aria-hidden": "true",
+        }),
       );
     }
     children.push(el("span", { text: label }));
@@ -498,14 +512,48 @@ export function renderJobPill() {
   }
 }
 
+function sortJobsForDisplay(jobs) {
+  const rank = (j) => {
+    const s = j?.status;
+    if (s === "running" || s === "downloading" || s === "uploading_refs" || s === "submitted") {
+      return 0;
+    }
+    if (s === "queued") return 1;
+    return 2;
+  };
+  return [...jobs].sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    if (ra === 1) {
+      return (Number(a.queue_position) || 0) - (Number(b.queue_position) || 0);
+    }
+    const ta = Date.parse(a?.created_at || "") || 0;
+    const tb = Date.parse(b?.created_at || "") || 0;
+    return tb - ta;
+  });
+}
+
 export function openJobDrawer() {
   document.querySelector(".anima-job-drawer-backdrop")?.remove();
 
+  let elapsedTimer = null;
+
   const onKeyDown = (e) => {
-    if (e.key === "Escape") close();
+    if (
+      e.key === "Escape" &&
+      !document.querySelector(".anima-dialog-backdrop") &&
+      !document.querySelector(".anima-lightbox-backdrop")
+    ) {
+      close();
+    }
   };
 
   const close = () => {
+    if (elapsedTimer) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
     drawerRefreshFn = null;
     document.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
@@ -514,6 +562,10 @@ export function openJobDrawer() {
 
   const body = el("div", { className: "anima-job-drawer-body" });
   const filterTabs = el("div", { className: "anima-job-filter-tabs" });
+  const totalBadge = el("span", {
+    className: "anima-accordion-badge",
+    text: "0 jobs",
+  });
 
   const FILTERS = [
     { id: "all", label: "Tất cả" },
@@ -529,9 +581,37 @@ export function openJobDrawer() {
     return true;
   };
 
+  const tickElapsed = () => {
+    const nodes = body.querySelectorAll(".anima-job-elapsed[data-start-ms]");
+    const now = Date.now();
+    nodes.forEach((node) => {
+      const startMs = Number(node.getAttribute("data-start-ms"));
+      if (!Number.isFinite(startMs)) return;
+      const sec = Math.max(0, Math.round((now - startMs) / 1000));
+      node.textContent =
+        sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+    });
+  };
+
+  const openJobImagesInLightbox = (job, images) => {
+    close();
+    const mesId = Number(job.mes_id);
+    const navList = images.map((img) => ({
+      item: buildAttachedItem(job, img),
+      mesId: Number.isInteger(mesId) ? mesId : null,
+    }));
+    jobCallbacks.onOpenLightbox?.(
+      navList[0].item,
+      Number.isInteger(mesId) ? mesId : null,
+      navList,
+      0,
+    );
+  };
+
   const renderDrawerContent = () => {
     const state = getJobsState();
     const allJobs = Array.isArray(state.jobs) ? state.jobs : [];
+    totalBadge.textContent = `${allJobs.length} job${allJobs.length === 1 ? "" : "s"}`;
 
     filterTabs.textContent = "";
     for (const f of FILTERS) {
@@ -549,7 +629,9 @@ export function openJobDrawer() {
     }
 
     body.textContent = "";
-    const filtered = allJobs.filter((j) => matchFilter(j, activeDrawerFilter));
+    const filtered = sortJobsForDisplay(
+      allJobs.filter((j) => matchFilter(j, activeDrawerFilter)),
+    );
     if (filtered.length === 0) {
       body.appendChild(
         el("div", {
@@ -562,8 +644,14 @@ export function openJobDrawer() {
 
     for (const job of filtered) {
       const status = job.status || "queued";
-      const statusText = JOB_STATUS_LABELS[status] || status;
+      const isLive = ACTIVE_STATUSES.has(status);
+      const isRunningActive = isLive && status !== "queued";
+      const statusText =
+        status === "queued" && Number(job.queue_position) > 0
+          ? `Hàng chờ #${job.queue_position}`
+          : JOB_STATUS_LABELS[status] || status;
       const elapsed = formatElapsed(job);
+      const startMs = Date.parse(job.started_at || job.created_at || "");
       const images = extractJobImages(job);
       const firstImage = images[0]?.image_url || "";
       const wfType =
@@ -571,7 +659,7 @@ export function openJobDrawer() {
 
       const actions = el("div", { className: "anima-job-card-actions" });
 
-      if (ACTIVE_STATUSES.has(status)) {
+      if (isLive) {
         actions.appendChild(
           el("button", {
             type: "button",
@@ -627,21 +715,8 @@ export function openJobDrawer() {
           el("button", {
             type: "button",
             className: "anima-mini-btn anima-primary",
-            text: "Xem ảnh",
-            onClick: () => {
-              close();
-              const mesId = Number(job.mes_id);
-              const navList = images.map((img) => ({
-                item: buildAttachedItem(job, img),
-                mesId: Number.isInteger(mesId) ? mesId : null,
-              }));
-              jobCallbacks.onOpenLightbox?.(
-                navList[0].item,
-                Number.isInteger(mesId) ? mesId : null,
-                navList,
-                0,
-              );
-            },
+            text: images.length > 1 ? `Xem ${images.length} ảnh` : "Xem ảnh",
+            onClick: () => openJobImagesInLightbox(job, images),
           }),
         );
       }
@@ -660,7 +735,55 @@ export function openJobDrawer() {
         );
       }
 
-      const card = el("div", { className: `anima-job-card is-${status}` }, [
+      const elapsedAttrs = {
+        className: "anima-job-elapsed",
+        text: elapsed,
+      };
+      if (isLive && Number.isFinite(startMs)) {
+        elapsedAttrs["data-start-ms"] = String(startMs);
+      }
+
+      const progressPct = Math.max(
+        5,
+        Math.min(100, Number(job.progress) || (status === "running" ? 45 : 15)),
+      );
+      const progressNode = isRunningActive
+        ? el("div", { className: "anima-job-progress-track" }, [
+            el("div", {
+              className: "anima-job-progress-fill",
+              style: `width:${progressPct}%`,
+            }),
+          ])
+        : null;
+
+      const thumbBtn =
+        status === "completed" && firstImage
+          ? el(
+              "button",
+              {
+                type: "button",
+                className: "anima-job-thumb-btn",
+                title: "Nhấn để xem ảnh",
+                "aria-label": `Xem ảnh #${job.mes_id ?? "?"} Scene ${job.scene_index ?? 1}`,
+                onClick: () => openJobImagesInLightbox(job, images),
+              },
+              [
+                el("img", {
+                  src: firstImage,
+                  alt: `Scene ${job.scene_index ?? 1}`,
+                  loading: "lazy",
+                }),
+                images.length > 1
+                  ? el("span", {
+                      className: "anima-job-thumb-count",
+                      text: `+${images.length - 1}`,
+                    })
+                  : null,
+              ],
+            )
+          : null;
+
+      const cardMain = el("div", { className: "anima-job-card-main" }, [
         el("div", { className: "anima-job-card-head" }, [
           makeWfPill(wfType),
           el("span", {
@@ -671,13 +794,9 @@ export function openJobDrawer() {
             className: `anima-job-status is-${status}`,
             text: statusText,
           }),
-          elapsed
-            ? el("span", {
-                className: "anima-job-elapsed",
-                text: elapsed,
-              })
-            : null,
+          elapsed ? el("span", elapsedAttrs) : null,
         ]),
+        progressNode,
         job.error
           ? el("div", {
               className: "anima-job-error",
@@ -686,6 +805,14 @@ export function openJobDrawer() {
           : null,
         actions,
       ]);
+
+      const card = el(
+        "div",
+        {
+          className: `anima-job-card is-${status}${thumbBtn ? " has-thumb" : ""}`,
+        },
+        [thumbBtn, cardMain],
+      );
 
       body.appendChild(card);
     }
@@ -700,38 +827,58 @@ export function openJobDrawer() {
       },
     },
     [
-      el("div", { className: "anima-modal anima-job-drawer" }, [
-        el("div", { className: "anima-modal-header" }, [
-          el("h3", { text: "Hàng đợi Render (Jobs)" }),
-          el("div", { className: "anima-modal-header-actions" }, [
-            el("button", {
-              type: "button",
-              className: "anima-mini-btn",
-              text: "Dọn lịch sử",
-              onClick: async () => {
-                try {
-                  await cleanupJobs();
-                  showToast("Đã dọn lịch sử job hoàn tất/lỗi", "ok");
-                } catch (err) {
-                  showToast(err.message || "Dọn lịch sử thất bại", "err");
-                }
-              },
-            }),
-            el("button", {
-              type: "button",
-              className: "anima-mini-btn",
-              text: "Đóng",
-              onClick: close,
-            }),
+      el(
+        "div",
+        {
+          className: "anima-modal anima-job-drawer",
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-label": "Hàng đợi Render (Jobs)",
+        },
+        [
+          el("div", { className: "anima-modal-header" }, [
+            el("div", { className: "anima-modal-title" }, [
+              el("strong", { text: "Hàng đợi Render" }),
+              totalBadge,
+            ]),
+            el("div", { className: "anima-modal-header-actions" }, [
+              el("button", {
+                type: "button",
+                className: "anima-mini-btn",
+                text: "Dọn lịch sử",
+                onClick: async () => {
+                  try {
+                    const res = await cleanupJobs();
+                    const removed = Number(res?.removed_count) || 0;
+                    showToast(
+                      removed > 0
+                        ? `Đã dọn ${removed} job khỏi lịch sử.`
+                        : "Không có job đã gắn/lỗi nào để dọn.",
+                      "ok",
+                    );
+                  } catch (err) {
+                    showToast(err.message || "Dọn lịch sử thất bại", "err");
+                  }
+                },
+              }),
+              el("button", {
+                type: "button",
+                className: "anima-icon-close",
+                text: "×",
+                "aria-label": "Đóng Hàng đợi",
+                onClick: close,
+              }),
+            ]),
           ]),
-        ]),
-        filterTabs,
-        body,
-      ]),
+          filterTabs,
+          body,
+        ],
+      ),
     ],
   );
 
   drawerRefreshFn = renderDrawerContent;
+  elapsedTimer = setInterval(tickElapsed, 1000);
   document.body.appendChild(backdrop);
   document.addEventListener("keydown", onKeyDown);
   syncBodyScrollLock();

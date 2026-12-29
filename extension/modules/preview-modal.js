@@ -1,6 +1,7 @@
 import {
   ASPECT_PRESETS,
   DEFAULT_NEGATIVE_PROMPT,
+  PLUGIN_BASE,
   RESOLUTION_SELECTOR_RATIOS,
   SAMPLER_PRESETS,
 } from "./constants.js";
@@ -20,12 +21,20 @@ import {
   el,
   makeCheckboxRow,
   makeField,
+  makeWfPill,
+  showConfirmDialog,
   showToast,
   syncBodyScrollLock,
 } from "./dom.js";
 import { enqueueJobs, renderJobPill } from "./jobs.js";
 import { routeScene, runFullPipeline, runWorkerForScene } from "./pipeline.js";
-import { nextFieldId, setMinimizedModal } from "./state.js";
+import {
+  clearSavedSceneDrafts,
+  getSavedSceneDrafts,
+  nextFieldId,
+  setMinimizedModal,
+  setSavedSceneDrafts,
+} from "./state.js";
 import {
   getDefaultWorkflowId,
   getEnabledWorkflows,
@@ -366,6 +375,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
   setMinimizedModal(null);
   renderJobPill();
 
+  const chatId = getSafeChatId();
   const previewSnippet = String(msg.mes || "")
     .replace(/\s+/g, " ")
     .trim()
@@ -378,20 +388,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     getDefaultWorkflowId() ||
     "anima_t2i";
 
-  let scenes;
-  if (Array.isArray(options.initialDrafts) && options.initialDrafts.length > 0) {
-    scenes = options.initialDrafts.map((raw, idx) => {
-      const draft = normalizeDraft(raw, idx, previewSnippet, defaultWfId);
-      if (options.workflowId && draft.workflow_type !== options.workflowId) {
-        const targetWf = getWorkflowById(options.workflowId);
-        if (targetWf) applyWorkflowToScene(draft, targetWf, { keepPrompt: true });
-      }
-      if (options.initImage && !draft.init_image) {
-        draft.init_image = options.initImage;
-      }
-      return draft;
-    });
-  } else {
+  const makeFreshDraft = () => {
     const initialWf = getWorkflowById(defaultWfId);
     const initialDraft = createSceneDraft(
       1,
@@ -406,15 +403,58 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         Boolean(getSettings().test_mode),
       );
     }
-    scenes = [initialDraft];
+    return initialDraft;
+  };
+
+  let restoredFromCache = false;
+  let scenes;
+  let activeIdx = 0;
+  let isDirty = false;
+  let orchNote = String(getSettings().orchestrator_custom_note || "");
+
+  if (Array.isArray(options.initialDrafts) && options.initialDrafts.length > 0) {
+    scenes = options.initialDrafts.map((raw, idx) => {
+      const draft = normalizeDraft(raw, idx, previewSnippet, defaultWfId);
+      if (options.workflowId && draft.workflow_type !== options.workflowId) {
+        const targetWf = getWorkflowById(options.workflowId);
+        if (targetWf) applyWorkflowToScene(draft, targetWf, { keepPrompt: true });
+      }
+      if (options.initImage && !draft.init_image) {
+        draft.init_image = options.initImage;
+      }
+      return draft;
+    });
+    isDirty = true;
+  } else if (!options.workflowId && !options.initImage) {
+    const saved = getSavedSceneDrafts(chatId, mesId);
+    if (saved && Array.isArray(saved.scenes) && saved.scenes.length > 0) {
+      scenes = saved.scenes.map((raw, idx) =>
+        normalizeDraft(raw, idx, previewSnippet, defaultWfId),
+      );
+      activeIdx = Math.min(
+        Math.max(0, Number(saved.activeIdx) || 0),
+        scenes.length - 1,
+      );
+      if (typeof saved.orchNote === "string") orchNote = saved.orchNote;
+      restoredFromCache = true;
+      isDirty = true;
+    } else {
+      scenes = [makeFreshDraft()];
+    }
+  } else {
+    scenes = [makeFreshDraft()];
+    isDirty = Boolean(options.workflowId || options.initImage);
   }
 
-  let activeIdx = 0;
   let busy = false;
   let isMinimized = false;
   let activeAbort = null;
   let activeMode = ""; // "llm" | "gen"
-  let orchNote = String(getSettings().orchestrator_custom_note || "");
+
+  const markDirty = () => {
+    isDirty = true;
+    resetDraftBtn.hidden = false;
+  };
 
   const orchNoteBadge = el("span", { className: "anima-accordion-badge" });
   const orchNoteArea = el("textarea", {
@@ -440,6 +480,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
   orchNoteArea.addEventListener("input", () => {
     orchNote = orchNoteArea.value;
     syncOrchNoteUi();
+    markDirty();
   });
 
   const orchSaveDefaultBtn = el("button", {
@@ -507,7 +548,12 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     { className: "anima-progress-track", hidden: true },
     [el("div", { className: "anima-progress-bar" })],
   );
-  const statusLine = el("div", { className: "anima-status", text: "" });
+  const statusLine = el("div", {
+    className: restoredFromCache ? "anima-status is-ok" : "anima-status",
+    text: restoredFromCache
+      ? `Đã khôi phục bản nháp chưa gửi (${scenes.length} cảnh).`
+      : "",
+  });
   const dryRunBox = el("pre", {
     className: "anima-dryrun-box",
     hidden: true,
@@ -543,20 +589,47 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
   });
   const runPipelineBtn = el("button", {
     type: "button",
-    className: "menu_button",
-    text: "Run AI",
+    className: "menu_button anima-primary",
+    text: "✦ Run AI",
     title: "Chạy AI Pipeline 3 tầng (Orchestrator → Router → Worker)",
   });
+  const resetDraftBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "Đặt lại",
+    title: "Xóa bản nháp hiện tại và tạo lại từ đầu",
+    hidden: !isDirty,
+    onClick: async () => {
+      if (busy) return;
+      const ok = await showConfirmDialog({
+        title: "Đặt lại bản nháp?",
+        message: "Xóa toàn bộ cảnh & prompt đã chỉnh sửa trong tin nhắn này?",
+        confirmText: "Đặt lại",
+        danger: true,
+      });
+      if (!ok) return;
+      clearSavedSceneDrafts(chatId, mesId);
+      scenes = [makeFreshDraft()];
+      activeIdx = 0;
+      isDirty = false;
+      restoredFromCache = false;
+      resetDraftBtn.hidden = true;
+      statusLine.className = "anima-status";
+      statusLine.textContent = "Đã đặt lại bản nháp mới.";
+      renderTabs();
+      renderSceneForm();
+    },
+  });
 
-  // Test <-> Prod 1-tap toggle pill
+  // Test <-> Prod 1-tap toggle pill (applies to ALL scenes)
   const testModePill = el("button", {
     type: "button",
     className: "anima-mini-btn anima-testmode-pill",
-    title: "Chuyển nhanh chế độ Test (nhanh) ↔ Prod (đẹp)",
+    title: "Chuyển nhanh chế độ Test (nhanh) ↔ Prod (đẹp) cho tất cả cảnh",
   });
   const syncTestModePill = () => {
     const isTest = Boolean(getSettings().test_mode);
-    testModePill.textContent = isTest ? "Test (nhanh)" : "Prod (đẹp)";
+    testModePill.textContent = isTest ? "⚡ Test (nhanh)" : "✦ Prod (đẹp)";
     testModePill.classList.toggle("is-active", isTest);
     testModePill.classList.toggle("is-prod", !isTest);
   };
@@ -565,10 +638,17 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     settings.test_mode = !settings.test_mode;
     saveSettings();
     syncTestModePill();
-    const sc = scenes[activeIdx];
-    const wf = getWorkflowById(sc.workflow_type);
-    applyTestModeToScene(sc, wf, Boolean(settings.test_mode));
+    const nextMode = Boolean(settings.test_mode);
+    for (const sc of scenes) {
+      const wf = getWorkflowById(sc.workflow_type);
+      applyTestModeToScene(sc, wf, nextMode);
+    }
+    markDirty();
     renderSceneForm();
+    showToast(
+      `Đã chuyển ${scenes.length} cảnh sang chế độ ${nextMode ? "Test (nhanh)" : "Prod (đẹp)"}.`,
+      "ok",
+    );
   });
   syncTestModePill();
 
@@ -612,6 +692,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     runPipelineBtn.disabled = nextBusy;
     dryBtn.disabled = nextBusy;
     testModePill.disabled = nextBusy;
+    resetDraftBtn.disabled = nextBusy;
     stopBtn.hidden = !nextBusy;
     stopBtn.disabled = !nextBusy;
     minimizeBtn.hidden = !(nextBusy && mode === "llm");
@@ -627,8 +708,22 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     }
   };
 
-  const close = () => {
+  const close = ({ discardDraft = false } = {}) => {
     if (busy) return;
+    if (discardDraft) {
+      clearSavedSceneDrafts(chatId, mesId);
+    } else if (isDirty) {
+      try {
+        setSavedSceneDrafts(chatId, mesId, {
+          scenes: JSON.parse(JSON.stringify(scenes)),
+          activeIdx,
+          orchNote,
+        });
+        showToast("Đã lưu tạm bản nháp (mở lại để tiếp tục).", "");
+      } catch {
+        // Ignore serialization failure
+      }
+    }
     isMinimized = false;
     setMinimizedModal(null);
     renderJobPill();
@@ -640,6 +735,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     if (isMinimized) return;
     if (
       e.key === "Escape" &&
+      !document.querySelector(".anima-dialog-backdrop") &&
       !document.querySelector(".anima-lightbox-backdrop") &&
       !document.querySelector(".anima-gallery-backdrop")
     ) {
@@ -647,7 +743,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     }
   };
   document.addEventListener("keydown", onKeyDown);
-  cancelBtn.addEventListener("click", close);
+  cancelBtn.addEventListener("click", () => close());
 
   const getCharsFromRefs = (refFilenames) => {
     const ids = new Set();
@@ -739,6 +835,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     scenes.forEach((sc, idx) => {
       const wf = getWorkflowById(sc.workflow_type);
       const isSnapRef = wfSupportsSnapRef(wf);
+      const isActive = idx === activeIdx;
       const chk = el("input", {
         type: "checkbox",
         checked: sc.selected,
@@ -746,19 +843,26 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         onClick: (e) => e.stopPropagation(),
         onChange: () => {
           sc.selected = chk.checked;
-          updateGenBtnLabel();
-        },
-      });
-      const labelBtn = el("button", {
-        type: "button",
-        className: "anima-tab-btn",
-        text: `Scene ${idx + 1}`,
-        onClick: () => {
-          activeIdx = idx;
+          markDirty();
           renderTabs();
-          renderSceneForm();
         },
       });
+      const labelBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "anima-tab-btn",
+          onClick: () => {
+            activeIdx = idx;
+            renderTabs();
+            renderSceneForm();
+          },
+        },
+        [
+          el("span", { text: `Scene ${idx + 1}` }),
+          makeWfPill(sc.workflow_type, "anima-tab-wf-pill"),
+        ],
+      );
       const items = [chk, labelBtn];
       if (scenes.length > 1) {
         items.push(
@@ -771,21 +875,27 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
               e.stopPropagation();
               scenes.splice(idx, 1);
               if (activeIdx >= scenes.length) activeIdx = scenes.length - 1;
+              markDirty();
               renderTabs();
               renderSceneForm();
             },
           }),
         );
       }
-      tabBar.appendChild(
-        el(
-          "div",
-          {
-            className: `anima-tab${idx === activeIdx ? " is-active" : ""}${isSnapRef ? " is-snapref" : ""}`,
-          },
-          items,
-        ),
+      const tabNode = el(
+        "div",
+        {
+          className: `anima-tab${isActive ? " is-active" : ""}${isSnapRef ? " is-snapref" : ""}${!sc.selected ? " is-unchecked" : ""}`,
+        },
+        items,
       );
+      if (isActive && wf?.badge_color && !isSnapRef && wf.id !== "anima_t2i") {
+        const bg = hexToRgba(wf.badge_color, 0.16);
+        const border = hexToRgba(wf.badge_color, 0.72);
+        if (bg) tabNode.style.backgroundColor = bg;
+        if (border) tabNode.style.borderColor = border;
+      }
+      tabBar.appendChild(tabNode);
     });
 
     tabBar.appendChild(
@@ -793,6 +903,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         type: "button",
         className: "anima-mini-btn",
         text: "+ Scene",
+        title: "Thêm cảnh trống mới",
         onClick: () => {
           const wf = getWorkflowById(defaultWfId);
           const draft = createSceneDraft(
@@ -805,8 +916,32 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           }
           scenes.push(draft);
           activeIdx = scenes.length - 1;
+          markDirty();
           renderTabs();
           renderSceneForm();
+        },
+      }),
+    );
+
+    tabBar.appendChild(
+      el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: "Nhân bản",
+        title: "Nhân bản cảnh đang chọn để thử biến thể",
+        onClick: () => {
+          const src = scenes[activeIdx];
+          if (!src) return;
+          const clone = JSON.parse(JSON.stringify(src));
+          clone.scene_index = scenes.length + 1;
+          clone.seed = -1;
+          clone.selected = true;
+          scenes.push(clone);
+          activeIdx = scenes.length - 1;
+          markDirty();
+          renderTabs();
+          renderSceneForm();
+          showToast(`Đã nhân bản thành Scene ${scenes.length} (seed ngẫu nhiên).`, "ok");
         },
       }),
     );
@@ -826,6 +961,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     const supportsCfg = caps.supports_cfg !== false;
     const supportsNeg = caps.supports_negative_prompt !== false;
     const requiresAiPrompt = caps.requires_ai_prompt !== false;
+    const isAnimaFamily = !wf?.model_family || wf.model_family === "anima";
 
     if (!sc.extra_params || typeof sc.extra_params !== "object") {
       sc.extra_params = getWfExtraDefaults(wf);
@@ -850,10 +986,27 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           );
         }
       }
-      if (wf?.validation && wf.validation.valid === false) {
-        const detail = Array.isArray(wf.validation.errors)
-          ? wf.validation.errors.slice(0, 2).join("; ")
-          : wf.validation.message || wf.validation.error || "";
+      if (wf && wf.exists === false) {
+        reasons.push(
+          `Workflow "${wf.name || wf.id}" chưa nạp file Export (API) JSON (sẽ chạy Mock nếu không có template).`,
+        );
+      } else if (wf?.validation && wf.validation.valid === false) {
+        const rawList = Array.isArray(wf.validation.issues)
+          ? wf.validation.issues
+          : Array.isArray(wf.validation.errors)
+            ? wf.validation.errors
+            : [];
+        const detail = rawList
+          .slice(0, 2)
+          .map((item) =>
+            typeof item === "string"
+              ? item
+              : item?.field
+                ? `${item.field}: ${item.message || ""}`
+                : item?.message || "",
+          )
+          .filter(Boolean)
+          .join("; ");
         reasons.push(
           `Workflow "${wf.name || wf.id}" chưa hợp lệ${detail ? `: ${detail}` : "."}`,
         );
@@ -897,21 +1050,28 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       } else {
         sc.workflow_type = workflowSelect.value;
       }
+      markDirty();
       renderTabs();
       renderSceneForm();
     });
 
-    const presetSelect = el(
-      "select",
-      { className: "text_pole" },
-      SAMPLER_PRESETS.map((p) =>
+    const matchedPreset = SAMPLER_PRESETS.find((p) => p.id === sc.preset_id);
+    const presetSelect = el("select", { className: "text_pole" }, [
+      !matchedPreset
+        ? el("option", {
+            value: "custom",
+            text: "— Tùy chỉnh / Mặc định workflow —",
+            selected: true,
+          })
+        : null,
+      ...SAMPLER_PRESETS.map((p) =>
         el("option", {
           value: p.id,
           text: p.label,
           selected: sc.preset_id === p.id,
         }),
       ),
-    );
+    ]);
     presetSelect.addEventListener("change", () => {
       const p = SAMPLER_PRESETS.find((x) => x.id === presetSelect.value);
       if (!p) return;
@@ -920,13 +1080,16 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       sc.scheduler = p.scheduler;
       sc.cfg = p.cfg;
       sc.steps = p.steps;
+      markDirty();
       renderSceneForm();
     });
 
     formHost.appendChild(
       el("div", { className: "anima-row anima-row-stack-mobile" }, [
         makeField("Workflow", workflowSelect),
-        makeField("Branch Preset", presetSelect),
+        isAnimaFamily && supportsCfg
+          ? makeField("Branch Preset", presetSelect)
+          : null,
       ]),
     );
 
@@ -1052,15 +1215,32 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     // Init Image Section
     if (supportsInit) {
       const chatImages = collectChatImages();
+      const resolveInitPreviewUrl = (val) => {
+        const s = String(val || "").trim();
+        if (!s) return "";
+        if (s.startsWith("data:") || s.startsWith("/") || s.startsWith("http")) {
+          return s;
+        }
+        if (/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(s) && !s.includes("..")) {
+          return `${PLUGIN_BASE}/refs/${encodeURIComponent(s)}`;
+        }
+        return "";
+      };
+      const initialPreviewUrl = resolveInitPreviewUrl(sc.init_image);
       const previewImg = el("img", {
         className: "anima-init-preview",
         alt: "Init image preview",
-        src: sc.init_image || "",
-        hidden: !sc.init_image,
+        src: initialPreviewUrl || "",
+        hidden: !initialPreviewUrl,
+      });
+      const previewPlaceholder = el("div", {
+        className: "anima-init-placeholder",
+        text: "Chưa chọn",
+        hidden: Boolean(initialPreviewUrl),
       });
       const clearInitBtn = el("button", {
         type: "button",
-        className: "anima-mini-btn",
+        className: "anima-mini-btn anima-danger",
         text: "Xóa ảnh",
         hidden: !sc.init_image,
       });
@@ -1105,14 +1285,13 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
 
       const syncInitPreview = (val) => {
         sc.init_image = val || "";
-        const canPreview =
-          sc.init_image.startsWith("data:") ||
-          sc.init_image.startsWith("/") ||
-          sc.init_image.startsWith("http");
-        previewImg.hidden = !canPreview;
-        if (canPreview) previewImg.src = sc.init_image;
+        const previewUrl = resolveInitPreviewUrl(sc.init_image);
+        previewImg.hidden = !previewUrl;
+        previewPlaceholder.hidden = Boolean(previewUrl);
+        if (previewUrl) previewImg.src = previewUrl;
         else previewImg.removeAttribute("src");
         clearInitBtn.hidden = !sc.init_image;
+        markDirty();
       };
 
       clearInitBtn.addEventListener("click", () => {
@@ -1138,11 +1317,17 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
 
       formHost.appendChild(
         el("div", { className: "anima-init-image-box" }, [
-          el("div", { className: "anima-row" }, [
-            makeField("Init Image (chọn sẵn)", initPicker),
-            makeField("Hoặc tải file từ máy", initFileInput),
+          el("div", { className: "anima-init-thumb-wrap" }, [
+            previewImg,
+            previewPlaceholder,
           ]),
-          el("div", { className: "anima-toolbar" }, [previewImg, clearInitBtn]),
+          el("div", { className: "anima-init-controls" }, [
+            makeField("Init Image (chọn sẵn)", initPicker),
+            el("div", { className: "anima-init-upload-row" }, [
+              makeField("Hoặc tải file từ máy", initFileInput),
+              clearInitBtn,
+            ]),
+          ]),
         ]),
       );
     }
@@ -1271,6 +1456,10 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     }
 
     // Sampler / Scheduler / CFG / Steps
+    const markCustomPreset = () => {
+      sc.preset_id = "custom";
+      markDirty();
+    };
     const samplerInput = el("input", {
       className: "text_pole",
       type: "text",
@@ -1278,6 +1467,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     });
     samplerInput.addEventListener("input", () => {
       sc.sampler = samplerInput.value.trim();
+      markCustomPreset();
     });
     const schedulerInput = el("input", {
       className: "text_pole",
@@ -1286,6 +1476,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     });
     schedulerInput.addEventListener("input", () => {
       sc.scheduler = schedulerInput.value.trim();
+      markCustomPreset();
     });
     const cfgInput = el("input", {
       className: "text_pole",
@@ -1295,6 +1486,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     });
     cfgInput.addEventListener("input", () => {
       sc.cfg = Number(cfgInput.value);
+      markCustomPreset();
     });
     const stepsInput = el("input", {
       className: "text_pole",
@@ -1303,6 +1495,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     });
     stepsInput.addEventListener("input", () => {
       sc.steps = Number(stepsInput.value);
+      markCustomPreset();
     });
 
     formHost.appendChild(
@@ -1314,15 +1507,34 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       ]),
     );
 
-    // Seed input (shared across size modes)
+    // Seed input with 1-tap Random (-1) button (shared across size modes)
+    const seedId = nextFieldId("anima-seed");
     const seedInput = el("input", {
+      id: seedId,
       className: "text_pole",
       type: "number",
       value: String(sc.seed),
     });
     seedInput.addEventListener("input", () => {
       sc.seed = Number(seedInput.value);
+      markDirty();
     });
+    const randomSeedBtn = el("button", {
+      type: "button",
+      className: "anima-mini-btn anima-seed-rand-btn",
+      text: "🎲 -1",
+      title: "Đặt seed ngẫu nhiên (-1)",
+      onClick: () => {
+        sc.seed = -1;
+        seedInput.value = "-1";
+        markDirty();
+      },
+    });
+    const makeSeedField = (className = "anima-field") =>
+      el("div", { className }, [
+        el("label", { for: seedId, text: "Seed (-1 = random)" }),
+        el("div", { className: "anima-seed-row" }, [seedInput, randomSeedBtn]),
+      ]);
 
     // Dynamic Size Modes
     if (sizeMode === "width_height") {
@@ -1352,6 +1564,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
                 sc.height = p.height;
                 widthInput.value = String(p.width);
                 heightInput.value = String(p.height);
+                markDirty();
                 syncAspectChips();
                 syncCuWarning();
               },
@@ -1361,11 +1574,13 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       };
       widthInput.addEventListener("input", () => {
         sc.width = Number(widthInput.value);
+        markDirty();
         syncAspectChips();
         syncCuWarning();
       });
       heightInput.addEventListener("input", () => {
         sc.height = Number(heightInput.value);
+        markDirty();
         syncAspectChips();
         syncCuWarning();
       });
@@ -1381,7 +1596,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         el("div", { className: "anima-row" }, [
           makeField("Width", widthInput),
           makeField("Height", heightInput),
-          makeField("Seed (-1 = random)", seedInput, "anima-field anima-field-full"),
+          makeSeedField("anima-field anima-field-full"),
         ]),
       );
     } else if (sizeMode === "resolution_selector") {
@@ -1398,6 +1613,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       );
       ratioSelect.addEventListener("change", () => {
         sc.aspect_ratio = ratioSelect.value;
+        markDirty();
       });
 
       const mpInput = el("input", {
@@ -1418,11 +1634,13 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       mpInput.addEventListener("input", () => {
         sc.megapixels = Number(mpInput.value);
         mpRange.value = String(sc.megapixels);
+        markDirty();
         syncCuWarning();
       });
       mpRange.addEventListener("input", () => {
         sc.megapixels = Number(mpRange.value);
         mpInput.value = String(sc.megapixels);
+        markDirty();
         syncCuWarning();
       });
 
@@ -1434,6 +1652,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       });
       multipleInput.addEventListener("input", () => {
         sc.multiple = Number(multipleInput.value);
+        markDirty();
       });
 
       formHost.appendChild(
@@ -1448,7 +1667,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       formHost.appendChild(
         el("div", { className: "anima-row" }, [
           makeField("Multiple", multipleInput),
-          makeField("Seed (-1 = random)", seedInput),
+          makeSeedField(),
         ]),
       );
     } else {
@@ -1462,7 +1681,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
               text: "Tự động theo kích thước ảnh đầu vào (bật custom_size trong Tham số riêng nếu muốn chỉnh tay).",
             }),
           ]),
-          makeField("Seed (-1 = random)", seedInput),
+          makeSeedField(),
         ]),
       );
     }
@@ -1497,6 +1716,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       };
       posArea.addEventListener("input", () => {
         sc.positive_prompt = posArea.value;
+        markDirty();
         updateTagBadge();
       });
       updateTagBadge();
@@ -1512,6 +1732,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       };
       posArea.addEventListener("input", () => {
         sc.positive_prompt = posArea.value;
+        markDirty();
         updateCharBadge();
       });
       updateCharBadge();
@@ -1519,6 +1740,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     } else {
       posArea.addEventListener("input", () => {
         sc.positive_prompt = posArea.value;
+        markDirty();
       });
     }
 
@@ -1544,6 +1766,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           sc.character_ids = routed.character_ids || [];
           sc.stripped_score_tags = worker.stripped_score_tags || [];
           succeeded = true;
+          markDirty();
           statusLine.className = "anima-status is-ok";
           const stripNote =
             worker.stripped_score_tags.length > 0
@@ -1609,6 +1832,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       negArea.value = sc.negative_prompt;
       negArea.addEventListener("input", () => {
         sc.negative_prompt = negArea.value;
+        markDirty();
       });
       formHost.appendChild(makeField("NEGATIVE Prompt", negArea));
     }
@@ -1616,6 +1840,15 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
 
   runPipelineBtn.addEventListener("click", async () => {
     if (busy) return;
+    if (isDirty) {
+      const ok = await showConfirmDialog({
+        title: "Chạy lại AI Pipeline?",
+        message:
+          "Kết quả từ Run AI sẽ thay thế danh sách cảnh và prompt bạn đang chỉnh sửa hiện tại.",
+        confirmText: "Chạy Run AI",
+      });
+      if (!ok) return;
+    }
     activeAbort = new AbortController();
     setBusy(true, {
       mode: "llm",
@@ -1642,6 +1875,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         routedToSceneDraft(rawScene, routed, worker),
       );
       activeIdx = 0;
+      markDirty();
       renderTabs();
       renderSceneForm();
       statusLine.className = "anima-status is-ok";
@@ -1728,7 +1962,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         `Đã gửi ${payloads.length} job chạy nền! Bạn có thể tiếp tục chat.`,
         "ok",
       );
-      close();
+      close({ discardDraft: true });
     } catch (err) {
       genBtn.disabled = false;
       statusLine.className = "anima-status is-err";
@@ -1739,44 +1973,57 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
   renderTabs();
   renderSceneForm();
 
+  const actionStrip = el("div", { className: "anima-modal-action-strip" }, [
+    el("div", { className: "anima-bar-actions" }, [runPipelineBtn, testModePill]),
+    resetDraftBtn,
+  ]);
+
   backdrop.appendChild(
-    el("div", { className: "anima-modal anima-modal-wide" }, [
-      el("div", { className: "anima-modal-header" }, [
-        el("div", { className: "anima-modal-title" }, [
-          el("strong", { text: `Anima · Message #${mesId}` }),
+    el(
+      "div",
+      {
+        className: "anima-modal anima-modal-wide",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": `Anima Preview Message #${mesId}`,
+      },
+      [
+        el("div", { className: "anima-modal-header" }, [
+          el("div", { className: "anima-modal-title" }, [
+            el("strong", { text: `Anima · Message #${mesId}` }),
+          ]),
+          el("div", { className: "anima-modal-header-actions" }, [
+            minimizeBtn,
+            el("button", {
+              type: "button",
+              className: "anima-icon-close",
+              text: "×",
+              "aria-label": "Đóng",
+              onClick: () => close(),
+            }),
+          ]),
         ]),
-        el("div", { className: "anima-modal-header-actions" }, [
-          testModePill,
-          minimizeBtn,
-          runPipelineBtn,
-          el("button", {
-            type: "button",
-            className: "anima-icon-close",
-            text: "×",
-            "aria-label": "Đóng",
-            onClick: close,
+        el("div", { className: "anima-modal-body" }, [
+          el("div", {
+            className: "anima-snippet",
+            text: previewSnippet || "(Tin nhắn rỗng)",
           }),
+          actionStrip,
+          orchNoteBox,
+          tabBar,
+          formHost,
+          progressTrack,
+          statusLine,
+          dryRunBox,
         ]),
-      ]),
-      el("div", { className: "anima-modal-body" }, [
-        el("div", {
-          className: "anima-snippet",
-          text: previewSnippet || "(Tin nhắn rỗng)",
-        }),
-        orchNoteBox,
-        tabBar,
-        formHost,
-        progressTrack,
-        statusLine,
-        dryRunBox,
-      ]),
-      el("div", { className: "anima-modal-footer" }, [
-        stopBtn,
-        dryBtn,
-        cancelBtn,
-        genBtn,
-      ]),
-    ]),
+        el("div", { className: "anima-modal-footer" }, [
+          stopBtn,
+          dryBtn,
+          cancelBtn,
+          genBtn,
+        ]),
+      ],
+    ),
   );
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) close();

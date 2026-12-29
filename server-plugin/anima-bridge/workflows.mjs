@@ -813,7 +813,21 @@ function normalizeProfile(raw, idFallback) {
     workflow_file: `${id}.json`,
     node_map_file: `${id}.map.json`,
     output_nodes: Array.isArray(raw?.output_nodes) ? raw.output_nodes : [],
-    extra_params: Array.isArray(raw?.extra_params) ? raw.extra_params : [],
+    extra_params: Array.isArray(raw?.extra_params)
+      ? raw.extra_params.map((ep) => {
+          if (!ep || typeof ep !== "object") return ep;
+          const nodeId = ep.target?.node_id ?? ep.node_id ?? "";
+          const inputKey = ep.target?.input_key ?? ep.input_key ?? "";
+          const { node_id: _n, input_key: _k, ...rest } = ep;
+          return {
+            ...rest,
+            target: {
+              node_id: nodeId ? String(nodeId) : "",
+              input_key: inputKey ? String(inputKey) : "",
+            },
+          };
+        })
+      : [],
   };
 }
 
@@ -888,6 +902,10 @@ export function createWorkflowStore(workflowsDir = DEFAULT_WORKFLOWS_DIR) {
       let node_count = 0;
       let node_map = null;
       let nodes_summary = {};
+      let validation = {
+        valid: false,
+        issues: [{ field: "workflow", message: "Workflow JSON chưa được upload" }],
+      };
       if (exists) {
         try {
           const wf = JSON.parse(fs.readFileSync(paths.json, "utf8"));
@@ -896,9 +914,18 @@ export function createWorkflowStore(workflowsDir = DEFAULT_WORKFLOWS_DIR) {
           node_map = fs.existsSync(paths.map)
             ? JSON.parse(fs.readFileSync(paths.map, "utf8"))
             : suggestNodeMap(wf, profile.category);
+          validation = validateNodeMap(wf, node_map, profile);
           updated_at = fs.statSync(paths.json).mtime.toISOString();
-        } catch {
-          // leave summary empty on corrupt file
+        } catch (err) {
+          validation = {
+            valid: false,
+            issues: [
+              {
+                field: "workflow",
+                message: `Lỗi đọc file workflow JSON: ${err?.message || err}`,
+              },
+            ],
+          };
         }
       }
       const entry = {
@@ -908,6 +935,7 @@ export function createWorkflowStore(workflowsDir = DEFAULT_WORKFLOWS_DIR) {
         node_count,
         node_map,
         nodes_summary,
+        validation,
       };
       workflowsMap[profile.id] = entry;
       list.push(entry);

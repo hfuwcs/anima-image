@@ -147,8 +147,186 @@ export async function copyToClipboard(text, okMessage = "Đã copy!") {
 export function syncBodyScrollLock() {
   const hasOverlay = Boolean(
     document.querySelector(
-      ".anima-modal-backdrop:not([hidden]), .anima-lightbox-backdrop:not([hidden]), .anima-job-drawer-backdrop:not([hidden])",
+      ".anima-modal-backdrop:not([hidden]), .anima-lightbox-backdrop:not([hidden]), .anima-job-drawer-backdrop:not([hidden]), .anima-dialog-backdrop:not([hidden])",
     ),
   );
   document.body.classList.toggle("anima-modal-open", hasOverlay);
 }
+
+export function showConfirmDialog({
+  title = "Xác nhận",
+  message = "",
+  confirmText = "Xác nhận",
+  cancelText = "Hủy",
+  danger = false,
+} = {}) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", {
+      className: "anima-dialog-backdrop",
+      role: "presentation",
+    });
+
+    const finish = (result) => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      backdrop.remove();
+      syncBodyScrollLock();
+      resolve(result);
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false);
+      }
+    };
+
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "menu_button",
+      text: cancelText,
+      onClick: () => finish(false),
+    });
+    const okBtn = el("button", {
+      type: "button",
+      className: `menu_button ${danger ? "anima-stop-btn" : "anima-primary"}`,
+      text: confirmText,
+      onClick: () => finish(true),
+    });
+
+    const dialog = el(
+      "div",
+      {
+        className: "anima-modal anima-dialog",
+        role: "alertdialog",
+        "aria-modal": "true",
+        "aria-label": title,
+      },
+      [
+        el("div", { className: "anima-modal-header" }, [
+          el("div", { className: "anima-modal-title" }, [
+            el("strong", { text: title }),
+          ]),
+          el("button", {
+            type: "button",
+            className: "anima-icon-close",
+            text: "×",
+            "aria-label": "Đóng",
+            onClick: () => finish(false),
+          }),
+        ]),
+        el("div", { className: "anima-modal-body" }, [
+          el("div", { className: "anima-dialog-msg", text: message }),
+        ]),
+        el("div", { className: "anima-modal-footer" }, [cancelBtn, okBtn]),
+      ],
+    );
+
+    backdrop.appendChild(dialog);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) finish(false);
+    });
+    document.body.appendChild(backdrop);
+    document.addEventListener("keydown", onKeyDown, true);
+    syncBodyScrollLock();
+    okBtn.focus();
+  });
+}
+
+export function showPromptDialog({
+  title = "Nhập thông tin",
+  message = "",
+  defaultValue = "",
+  placeholder = "",
+  confirmText = "Xác nhận",
+  cancelText = "Hủy",
+} = {}) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", {
+      className: "anima-dialog-backdrop",
+      role: "presentation",
+    });
+
+    const input = el("input", {
+      type: "text",
+      className: "text_pole",
+      value: defaultValue,
+      placeholder,
+    });
+
+    const finish = (result) => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      backdrop.remove();
+      syncBodyScrollLock();
+      resolve(result);
+    };
+
+    const submit = () => finish(input.value);
+
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(null);
+      } else if (e.key === "Enter" && document.activeElement === input) {
+        e.preventDefault();
+        submit();
+      }
+    };
+
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "menu_button",
+      text: cancelText,
+      onClick: () => finish(null),
+    });
+    const okBtn = el("button", {
+      type: "button",
+      className: "menu_button anima-primary",
+      text: confirmText,
+      onClick: submit,
+    });
+
+    const dialog = el(
+      "div",
+      {
+        className: "anima-modal anima-dialog",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": title,
+      },
+      [
+        el("div", { className: "anima-modal-header" }, [
+          el("div", { className: "anima-modal-title" }, [
+            el("strong", { text: title }),
+          ]),
+          el("button", {
+            type: "button",
+            className: "anima-icon-close",
+            text: "×",
+            "aria-label": "Đóng",
+            onClick: () => finish(null),
+          }),
+        ]),
+        el("div", { className: "anima-modal-body" }, [
+          message
+            ? el("div", { className: "anima-dialog-msg", text: message })
+            : null,
+          input,
+        ]),
+        el("div", { className: "anima-modal-footer" }, [cancelBtn, okBtn]),
+      ],
+    );
+
+    backdrop.appendChild(dialog);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) finish(null);
+    });
+    document.body.appendChild(backdrop);
+    document.addEventListener("keydown", onKeyDown, true);
+    syncBodyScrollLock();
+    input.focus();
+    input.select();
+  });
+}
+

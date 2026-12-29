@@ -340,7 +340,7 @@ export function createSceneDraft(
     multiple: Number.isFinite(Number(defaults.multiple))
       ? Number(defaults.multiple)
       : 64,
-    size_mode: wf?.size_mode || "wh",
+    size_mode: wf?.size_mode || "width_height",
     init_image: "",
     seed: -1,
     mode: defaults.mode || "Character & Style",

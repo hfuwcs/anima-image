@@ -99,3 +99,24 @@ export function getMinimizedModal() {
 export function setMinimizedModal(info) {
   minimizedModal = info || null;
 }
+
+const sceneDraftsByMes = new Map();
+
+export function getSavedSceneDrafts(chatId, mesId) {
+  const key = `${chatId || ""}:${mesId}`;
+  return sceneDraftsByMes.get(key) || null;
+}
+
+export function setSavedSceneDrafts(chatId, mesId, drafts) {
+  const key = `${chatId || ""}:${mesId}`;
+  if (!drafts) {
+    sceneDraftsByMes.delete(key);
+    return;
+  }
+  sceneDraftsByMes.set(key, drafts);
+}
+
+export function clearSavedSceneDrafts(chatId, mesId) {
+  sceneDraftsByMes.delete(`${chatId || ""}:${mesId}`);
+}
+

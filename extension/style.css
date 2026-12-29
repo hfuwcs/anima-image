@@ -85,6 +85,8 @@ body.anima-modal-open {
     flex-direction: column;
     gap: 10px;
     padding: 8px 0 4px;
+    container-type: inline-size;
+    container-name: anima-settings;
 }
 
 .anima-accordion {
@@ -702,7 +704,7 @@ body.anima-modal-open {
 }
 
 .anima-modal-header-actions .menu_button,
-.anima-modal-header-actions button {
+.anima-modal-header-actions button:not(.anima-icon-close) {
     width: auto !important;
     white-space: nowrap !important;
     flex-shrink: 0;
@@ -1197,7 +1199,7 @@ body.anima-modal-open {
     left: 50%;
     bottom: max(18px, env(safe-area-inset-bottom));
     transform: translateX(-50%);
-    z-index: 22500;
+    z-index: 35000;
     max-width: min(440px, calc(100vw - 24px));
     padding: 9px 14px;
     border-radius: 999px;
@@ -1248,6 +1250,15 @@ body.anima-modal-open {
         overflow-y: auto;
     }
 
+    .anima-lightbox-close {
+        position: sticky;
+        top: 10px;
+        right: auto;
+        justify-self: end;
+        margin: 10px 10px -46px 0;
+        z-index: 10;
+    }
+
     .anima-lightbox-media {
         min-height: 180px;
     }
@@ -1261,6 +1272,10 @@ body.anima-modal-open {
         max-height: none;
         padding: 14px;
         overflow-y: visible;
+    }
+
+    .anima-lightbox-prompt {
+        max-height: none;
     }
 
     .anima-lightbox-footer {
@@ -2012,12 +2027,481 @@ body.anima-modal-open {
     }
 
     .anima-init-image-box {
-        grid-template-columns: 60px 1fr;
+        grid-template-columns: 60px minmax(0, 1fr);
     }
 
     .anima-init-thumb,
-    .anima-init-preview {
+    .anima-init-preview,
+    .anima-init-placeholder {
         width: 60px;
         height: 60px;
     }
+
+    .anima-card-del-btn {
+        min-height: 28px;
+        min-width: 28px;
+        padding: 2px 7px;
+    }
 }
+
+/* ==========================================================================
+   UX v0.5+ Enhancements — Dialogs, Readiness, Tabs, Jobs, Metadata Chips
+   ========================================================================== */
+.anima-status-dot.is-warn {
+    background: var(--anima-warn);
+    box-shadow: 0 0 8px rgba(251, 191, 36, 0.55);
+}
+
+/* Dark Studio Confirm / Prompt Dialogs */
+.anima-dialog-backdrop {
+    position: fixed !important;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    padding: 16px;
+    box-sizing: border-box;
+    z-index: 32000;
+    pointer-events: auto;
+    background: rgba(5, 7, 12, 0.78);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overscroll-behavior: contain;
+    animation: animaFadeIn 140ms ease-out;
+}
+
+.anima-dialog-backdrop[hidden] {
+    display: none !important;
+}
+
+.anima-dialog {
+    width: min(440px, 100%);
+}
+
+.anima-dialog-msg {
+    font-size: 0.9em;
+    line-height: 1.5;
+    color: var(--anima-text);
+    word-break: break-word;
+}
+
+/* Preview Modal Action Strip, Tabs, OOC Chevron, Seed & Init Image */
+.anima-modal-action-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    border-radius: var(--anima-radius-md);
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.035);
+}
+
+.anima-modal-action-strip .menu_button {
+    width: auto !important;
+    margin: 0 !important;
+    white-space: nowrap;
+}
+
+.anima-ooc-summary::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    margin-left: 6px;
+    border-right: 1.8px solid currentColor;
+    border-bottom: 1.8px solid currentColor;
+    opacity: 0.65;
+    transform: rotate(45deg) translateY(-2px);
+    transition: transform var(--anima-transition);
+    flex-shrink: 0;
+}
+
+.anima-ooc-box[open] > .anima-ooc-summary::after {
+    transform: rotate(-135deg) translateY(-2px);
+}
+
+.anima-tab.is-unchecked {
+    opacity: 0.52;
+}
+
+.anima-tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.anima-tab-wf-pill {
+    font-size: 0.68em;
+    padding: 1px 5px;
+}
+
+.anima-seed-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.anima-seed-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.anima-seed-rand-btn {
+    flex-shrink: 0;
+}
+
+.anima-init-image-box {
+    grid-template-columns: 76px minmax(0, 1fr);
+    align-items: start;
+}
+
+.anima-init-thumb-wrap {
+    flex-shrink: 0;
+}
+
+.anima-init-placeholder {
+    width: 76px;
+    height: 76px;
+    border-radius: 6px;
+    border: 1px dashed var(--anima-border-strong);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--anima-text-muted);
+    font-size: 0.72em;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 4px;
+}
+
+.anima-init-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.anima-init-upload-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.anima-init-upload-row > .anima-field {
+    flex: 1 1 160px;
+}
+
+/* Job Pill & Drawer Enhancements */
+.anima-job-pill-dot.is-ok {
+    background: var(--anima-ok);
+    box-shadow: 0 0 8px rgba(74, 222, 128, 0.75);
+}
+
+.anima-job-card.has-thumb {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
+}
+
+.anima-job-card-main {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+}
+
+.anima-job-thumb-btn {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1px solid var(--anima-border);
+    background: rgba(0, 0, 0, 0.45);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.anima-job-thumb-btn img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+}
+
+.anima-job-thumb-count {
+    position: absolute;
+    right: 3px;
+    bottom: 3px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    font-size: 0.68em;
+    font-weight: 700;
+    background: rgba(10, 14, 22, 0.86);
+    color: #fff;
+}
+
+.anima-job-progress-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+
+.anima-job-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--anima-accent), var(--anima-snapref));
+    transition: width 280ms ease;
+}
+
+/* Inline Gallery Single-Image & Compact Card Actions */
+.anima-img-grid.is-single {
+    grid-template-columns: minmax(220px, 420px);
+}
+
+.anima-card-del-btn {
+    min-width: 26px;
+    padding: 2px 7px;
+    font-size: 0.96em;
+    line-height: 1.1;
+}
+
+/* Lightbox Structured Metadata Chips & Compact Workflow Select */
+.anima-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.anima-meta-chip {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border-radius: var(--anima-radius-sm);
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.035);
+    text-align: left;
+    min-width: 0;
+}
+
+.anima-meta-chip.is-full {
+    grid-column: 1 / -1;
+}
+
+.anima-meta-chip.is-copyable {
+    cursor: pointer;
+    color: inherit;
+    transition: background var(--anima-transition), border-color var(--anima-transition);
+}
+
+.anima-meta-chip.is-copyable:hover {
+    background: var(--anima-accent-soft);
+    border-color: rgba(56, 189, 248, 0.55);
+}
+
+.anima-meta-k {
+    font-size: 0.7em;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--anima-text-muted);
+}
+
+.anima-meta-v {
+    font-size: 0.8em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    color: var(--anima-text);
+    word-break: break-word;
+}
+
+.anima-mini-select {
+    width: auto !important;
+    max-width: 190px;
+    min-height: 28px;
+    padding: 3px 8px !important;
+    font-size: 0.78em !important;
+    margin: 0 !important;
+    border-radius: 6px !important;
+}
+
+/* Settings Readiness Strip, Sub-Accordions, Color Picker & Character Avatars */
+.anima-readiness-strip {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    padding: 7px 8px;
+    border-radius: var(--anima-radius-md);
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.anima-readiness-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--anima-border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--anima-text-muted);
+    font-size: 0.73em;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--anima-transition), border-color var(--anima-transition);
+}
+
+.anima-readiness-chip:hover {
+    background: var(--anima-surface-hover);
+    color: var(--anima-text);
+}
+
+.anima-readiness-chip.is-ok {
+    border-color: rgba(74, 222, 128, 0.35);
+    color: #bbf7d0;
+}
+
+.anima-readiness-chip.is-warn {
+    border-color: rgba(251, 191, 36, 0.35);
+    color: #fde68a;
+}
+
+.anima-readiness-chip.is-err {
+    border-color: rgba(248, 113, 113, 0.45);
+    color: #fecaca;
+}
+
+.anima-wf-sub {
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--anima-radius-sm);
+    background: rgba(255, 255, 255, 0.02);
+    overflow: hidden;
+}
+
+.anima-wf-sub-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 9px;
+    font-size: 0.82em;
+    font-weight: 600;
+    color: var(--anima-text-muted);
+    cursor: pointer;
+    user-select: none;
+}
+
+.anima-wf-sub-summary::-webkit-details-marker {
+    display: none;
+}
+
+.anima-wf-sub-summary:hover {
+    background: var(--anima-surface-hover);
+    color: var(--anima-text);
+}
+
+.anima-wf-sub-summary::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-right: 1.6px solid currentColor;
+    border-bottom: 1.6px solid currentColor;
+    opacity: 0.6;
+    transform: rotate(45deg) translateY(-1px);
+    transition: transform var(--anima-transition);
+}
+
+.anima-wf-sub[open] > .anima-wf-sub-summary::after {
+    transform: rotate(-135deg) translateY(-1px);
+}
+
+.anima-wf-sub-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 9px 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.anima-color-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.anima-color-row input[type="text"] {
+    flex: 1;
+    min-width: 0;
+}
+
+.anima-color-swatch {
+    width: 34px;
+    height: 32px;
+    padding: 2px;
+    border-radius: 6px;
+    border: 1px solid var(--anima-border);
+    background: transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.anima-char-lead {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    flex: 1;
+}
+
+.anima-char-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 1px solid var(--anima-border);
+    background: rgba(0, 0, 0, 0.35);
+}
+
+.anima-char-avatar.is-fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.85em;
+    font-weight: 700;
+    color: #bae6fd;
+    background: var(--anima-accent-soft);
+    border-color: rgba(56, 189, 248, 0.4);
+}
+
+.anima-char-avatar.is-broken {
+    opacity: 0.35;
+    outline: 1px dashed var(--anima-danger);
+}
+
+/* Container-aware Settings layout (prevents overflow in narrow ST sidebars) */
+@container anima-settings (max-width: 440px) {
+    .anima-wf-mapper-row {
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .anima-wf-mapper-row > label,
+    .anima-wf-mapper-row > span.anima-muted {
+        grid-column: 1 / -1;
+    }
+}
+

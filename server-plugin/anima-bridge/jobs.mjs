@@ -310,24 +310,15 @@ export function createJobManager({
       const uploadedRefs = [];
       let uploadedInitImage = null;
 
-      const needsRefs =
+      const hasUploads =
         (Array.isArray(body.refs) && body.refs.some(Boolean)) ||
-        Boolean(body.init_image) ||
-        profile?.capabilities?.supports_snapref;
+        Boolean(body.init_image);
 
-      if (needsRefs) {
-        updateJob(job, {
-          status: "uploading_refs",
-          started_at: job.started_at || new Date().toISOString(),
-          progress: 5,
-        });
-      } else {
-        updateJob(job, {
-          status: "uploading_refs",
-          started_at: job.started_at || new Date().toISOString(),
-          progress: 5,
-        });
-      }
+      updateJob(job, {
+        status: hasUploads ? "uploading_refs" : "submitted",
+        started_at: job.started_at || new Date().toISOString(),
+        progress: hasUploads ? 5 : 10,
+      });
 
       if (profile?.capabilities?.supports_snapref || workflowType === "anima_snapref_v3") {
         const sp = body.snapref_params || {};
@@ -592,7 +583,11 @@ export function createJobManager({
         if (!nextJob) break;
         runningCount += 1;
         // Mark as starting immediately to prevent double-pickup
-        nextJob.status = "uploading_refs";
+        const hasUploads =
+          (Array.isArray(nextJob.payload?.refs) &&
+            nextJob.payload.refs.some(Boolean)) ||
+          Boolean(nextJob.payload?.init_image);
+        nextJob.status = hasUploads ? "uploading_refs" : "submitted";
         nextJob.started_at = new Date().toISOString();
         recalcQueuePositions();
         persist();

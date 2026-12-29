@@ -18,6 +18,7 @@ import {
   makeCheckboxRow,
   makeField,
   makeWfPill,
+  showConfirmDialog,
   showToast,
   syncBodyScrollLock,
 } from "./dom.js";
@@ -28,6 +29,7 @@ import { getEnabledWorkflows, getWorkflowList } from "./workflows.js";
 const PAGE_SIZE = 24;
 
 let decorateTimer = null;
+let galleryDrawerRefreshFn = null;
 let galleryCallbacks = {
   onOpenPreviewModal: null,
 };
@@ -40,9 +42,13 @@ export function registerGalleryCallbacks({ onOpenPreviewModal } = {}) {
 
 export async function deleteMessageImage(mesId, item, mesEl = null) {
   if (!item) return false;
-  if (!confirm("Xóa ảnh này khỏi tin nhắn VÀ xóa file PNG trên ổ cứng?")) {
-    return false;
-  }
+  const confirmed = await showConfirmDialog({
+    title: "Xóa ảnh?",
+    message: "Xóa ảnh này khỏi tin nhắn VÀ xóa file PNG trên ổ cứng?",
+    confirmText: "Xóa ảnh",
+    danger: true,
+  });
+  if (!confirmed) return false;
 
   const ctx = getCtx();
   const msg = Number.isInteger(mesId) ? ctx?.chat?.[mesId] : null;
@@ -87,6 +93,7 @@ export async function deleteMessageImage(mesId, item, mesEl = null) {
   if (targetEl) {
     renderMessageGallery(targetEl, mesId);
   }
+  galleryDrawerRefreshFn?.();
 
   if (delRes?.ok && !delRes.notFound) {
     showToast("Đã xóa ảnh khỏi tin nhắn và ổ cứng.", "ok");
@@ -139,6 +146,13 @@ export function renderMessageGallery(mesEl, mesId) {
       renderMessageGallery(mesEl, mesId);
     },
   });
+  const jobsBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "Jobs",
+    title: "Mở hàng đợi render & lịch sử job",
+    "data-anima-action": "open-jobs",
+  });
   const galleryBtn = el("button", {
     type: "button",
     className: "anima-mini-btn",
@@ -149,12 +163,18 @@ export function renderMessageGallery(mesEl, mesId) {
   container.appendChild(
     el("div", { className: "anima-msg-bar" }, [
       el("span", { className: "anima-badge", text: `Anima · ${labelText}` }),
-      el("div", { className: "anima-bar-actions" }, [galleryBtn, toggleBtn]),
+      el("div", { className: "anima-bar-actions" }, [
+        jobsBtn,
+        galleryBtn,
+        toggleBtn,
+      ]),
     ]),
   );
 
   if (!isHidden) {
-    const grid = el("div", { className: "anima-img-grid" });
+    const grid = el("div", {
+      className: `anima-img-grid${validItems.length === 1 ? " is-single" : ""}`,
+    });
     validItems.forEach((item, navIdx) => {
       const itemIdStr =
         item.item_id !== undefined && item.item_id !== null
@@ -192,21 +212,12 @@ export function renderMessageGallery(mesEl, mesId) {
         ],
       );
 
-      const infoBtn = el("button", {
-        type: "button",
-        className: "anima-mini-btn",
-        text: "Info",
-        title: "Xem metadata & prompt",
-        "data-anima-action": "open-lightbox",
-        "data-anima-mesid": String(mesId),
-        "data-anima-itemid": itemIdStr,
-        "data-anima-idx": String(navIdx),
-      });
-
       const delBtn = el("button", {
         type: "button",
-        className: "anima-mini-btn anima-danger",
-        text: "Xóa",
+        className: "anima-mini-btn anima-danger anima-card-del-btn",
+        text: "×",
+        title: "Xóa ảnh khỏi tin nhắn và ổ cứng",
+        "aria-label": "Xóa ảnh",
         onClick: async () => {
           await deleteMessageImage(mesId, item, mesEl);
         },
@@ -221,7 +232,7 @@ export function renderMessageGallery(mesEl, mesId) {
               text: captionText,
               title: captionText,
             }),
-            el("div", { className: "anima-img-actions" }, [infoBtn, delBtn]),
+            el("div", { className: "anima-img-actions" }, [delBtn]),
           ]),
         ]),
       );
@@ -271,6 +282,7 @@ export function scheduleDecorate() {
 }
 
 export function jumpToMessage(mesId) {
+  galleryDrawerRefreshFn = null;
   document.querySelector(".anima-lightbox-backdrop")?.remove();
   document.querySelector(".anima-gallery-backdrop")?.remove();
   syncBodyScrollLock();
@@ -309,7 +321,11 @@ function buildRerollPayload(item, mesId) {
     steps: item.steps ?? undefined,
     sampler: item.sampler || undefined,
     scheduler: item.scheduler || undefined,
-    checkpoint: item.checkpoint || settings.active_checkpoint || undefined,
+    checkpoint_name:
+      item.checkpoint_name ||
+      item.checkpoint ||
+      settings.active_checkpoint ||
+      undefined,
     refs,
     snapref_params: item.snapref_params
       ? { ...item.snapref_params }
@@ -402,6 +418,7 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
     openLightbox(next.item, next.mesId, navList, nextIdx);
   };
   const onKeyDown = (e) => {
+    if (document.querySelector(".anima-dialog-backdrop")) return;
     if (e.key === "Escape") close();
     else if (hasNav && e.key === "ArrowLeft") goTo(navIndex - 1);
     else if (hasNav && e.key === "ArrowRight") goTo(navIndex + 1);
@@ -411,36 +428,95 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
   const sp = item.snapref_params;
   const sizeText =
     item.width && item.height ? `${item.width}×${item.height}` : "—";
+  const refsList =
+    Array.isArray(item.refs_used) && item.refs_used.length > 0
+      ? item.refs_used
+      : Array.isArray(item.refs) && item.refs.length > 0
+        ? item.refs
+        : [];
+  const charsList = Array.isArray(item.characters) ? item.characters : [];
   const hasExtraParams =
     item.extra_params &&
     typeof item.extra_params === "object" &&
     Object.keys(item.extra_params).length > 0;
-  const metaLines = [
-    `Message: #${mesId ?? "?"} · Scene ${item.scene_index ?? 1}${hasNav ? ` (${navIndex + 1}/${navList.length})` : ""}`,
-    `Workflow: ${item.workflow_type || "anima_t2i"}${item.output_label ? ` (${item.output_label})` : ""}`,
-    `Seed: ${item.seed} · Size: ${sizeText} · ${item.steps ?? "?"} steps · CFG ${item.cfg ?? "?"}`,
-    `Sampler: ${item.sampler || "-"} / ${item.scheduler || "-"}`,
-    sp
-      ? `SnapRef: ${sp.mode} · 2ch=${sp.two_characters ? "yes" : "no"} · fidelity=${Number(sp.fidelity).toFixed(2)}`
-      : null,
-    Array.isArray(item.refs_used) && item.refs_used.length > 0
-      ? `Refs: ${item.refs_used.join(", ")}`
-      : Array.isArray(item.refs) && item.refs.length > 0
-        ? `Refs: ${item.refs.join(", ")}`
-        : null,
-    Array.isArray(item.characters) && item.characters.length > 0
-      ? `Characters: ${item.characters.join(", ")}`
-      : null,
-    item.init_image ? `Init image: ${item.init_image}` : null,
-    hasExtraParams
-      ? `Extra params: ${Object.entries(item.extra_params)
+
+  const makeMetaChip = (label, value, { full = false, copyValue = null } = {}) => {
+    if (copyValue !== null) {
+      return el(
+        "button",
+        {
+          type: "button",
+          className: `anima-meta-chip is-copyable${full ? " is-full" : ""}`,
+          title: `Nhấn để copy ${label}`,
+          onClick: () => copyToClipboard(String(copyValue), `Đã copy ${label}!`),
+        },
+        [
+          el("span", { className: "anima-meta-k", text: label }),
+          el("span", { className: "anima-meta-v", text: `${value} ⧉` }),
+        ],
+      );
+    }
+    return el("div", { className: `anima-meta-chip${full ? " is-full" : ""}` }, [
+      el("span", { className: "anima-meta-k", text: label }),
+      el("span", { className: "anima-meta-v", text: String(value) }),
+    ]);
+  };
+
+  const metaChips = [
+    makeMetaChip(
+      "Vị trí",
+      `#${mesId ?? "?"} · Scene ${item.scene_index ?? 1}${hasNav ? ` (${navIndex + 1}/${navList.length})` : ""}`,
+    ),
+    makeMetaChip("Seed", item.seed ?? "—", {
+      copyValue: item.seed !== undefined && item.seed !== null ? item.seed : null,
+    }),
+    makeMetaChip("Kích thước", sizeText),
+    makeMetaChip(
+      "Steps / CFG",
+      `${item.steps ?? "?"} steps · CFG ${item.cfg ?? "—"}`,
+    ),
+    makeMetaChip(
+      "Sampler",
+      `${item.sampler || "-"} / ${item.scheduler || "-"}`,
+      { full: true },
+    ),
+  ];
+
+  if (item.output_label) {
+    metaChips.push(makeMetaChip("Nhánh Output", item.output_label, { full: true }));
+  }
+  if (sp) {
+    metaChips.push(
+      makeMetaChip(
+        "SnapRef",
+        `${sp.mode} · 2ch=${sp.two_characters ? "yes" : "no"} · fid=${Number(sp.fidelity).toFixed(2)}`,
+        { full: true },
+      ),
+    );
+  }
+  if (refsList.length > 0) {
+    metaChips.push(makeMetaChip("Refs", refsList.join(", "), { full: true }));
+  }
+  if (charsList.length > 0) {
+    metaChips.push(
+      makeMetaChip("Nhân vật", charsList.join(", "), { full: true }),
+    );
+  }
+  if (item.init_image) {
+    metaChips.push(makeMetaChip("Init Image", item.init_image, { full: true }));
+  }
+  if (hasExtraParams) {
+    metaChips.push(
+      makeMetaChip(
+        "Extra Params",
+        Object.entries(item.extra_params)
           .map(([k, v]) => `${k}=${v}`)
-          .join(", ")}`
-      : null,
-    `Created: ${item.created_at || "-"}`,
-  ]
-    .filter(Boolean)
-    .join("\n");
+          .join(", "),
+        { full: true },
+      ),
+    );
+  }
+  const metaGrid = el("div", { className: "anima-meta-grid" }, metaChips);
 
   const mediaChildren = [
     el("img", {
@@ -570,7 +646,7 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
     );
   }
 
-  // Inline "Thêm làm Ref" form
+  // Inline "Thêm làm Ref" form (auto pre-selects item.characters[0])
   const addRefForm = el("div", {
     className: "anima-add-ref-form",
     hidden: true,
@@ -589,11 +665,18 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
       return;
     }
 
+    const preselectedCharId = charsList.find((cid) =>
+      chars.some((c) => c.id === cid),
+    );
     const charSelect = el(
       "select",
       { className: "text_pole" },
       chars.map((c) =>
-        el("option", { value: c.id, text: c.name || c.id }),
+        el("option", {
+          value: c.id,
+          text: c.name || c.id,
+          selected: preselectedCharId ? c.id === preselectedCharId : false,
+        }),
       ),
     );
     const wearingInput = el("input", {
@@ -752,7 +835,7 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
       el("strong", { text: "Metadata" }),
       makeWfPill(item.workflow_type),
     ]),
-    el("pre", { className: "anima-dryrun-box", text: metaLines }),
+    metaGrid,
     quickActionsBar,
     addRefForm,
     el("div", { className: "anima-lightbox-block-head" }, [
@@ -769,7 +852,7 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
       }),
     ]),
     el("pre", {
-      className: "anima-dryrun-box",
+      className: "anima-dryrun-box anima-lightbox-prompt",
       text: item.positive_prompt || "",
     }),
   ];
@@ -791,7 +874,7 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
         }),
       ]),
       el("pre", {
-        className: "anima-dryrun-box",
+        className: "anima-dryrun-box anima-lightbox-prompt",
         text: item.negative_prompt || "",
       }),
     );
@@ -802,17 +885,26 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
   );
 
   backdrop.appendChild(
-    el("div", { className: "anima-lightbox" }, [
-      el("button", {
-        type: "button",
-        className: "anima-icon-close anima-lightbox-close",
-        text: "×",
-        "aria-label": "Đóng",
-        onClick: close,
-      }),
-      mediaContainer,
-      el("div", { className: "anima-lightbox-side" }, sideChildren),
-    ]),
+    el(
+      "div",
+      {
+        className: "anima-lightbox",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": "Xem chi tiết ảnh Anima",
+      },
+      [
+        el("button", {
+          type: "button",
+          className: "anima-icon-close anima-lightbox-close",
+          text: "×",
+          "aria-label": "Đóng",
+          onClick: close,
+        }),
+        mediaContainer,
+        el("div", { className: "anima-lightbox-side" }, sideChildren),
+      ],
+    ),
   );
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) close();
@@ -823,15 +915,19 @@ export function openLightbox(item, mesId, navList = null, navIndex = 0) {
 
 export function openGalleryDrawer() {
   document.querySelector(".anima-gallery-backdrop")?.remove();
-  const ctx = getCtx();
-  const allItems = [];
-  (ctx?.chat || []).forEach((msg, mesId) => {
-    const store = getMessageStore(msg, false);
-    if (!store) return;
-    for (const item of store.items) {
-      if (isSafeImageUrl(item.image_url)) allItems.push({ item, mesId });
-    }
-  });
+
+  const collectAllItems = () => {
+    const ctx = getCtx();
+    const out = [];
+    (ctx?.chat || []).forEach((msg, mesId) => {
+      const store = getMessageStore(msg, false);
+      if (!store) return;
+      for (const item of store.items) {
+        if (isSafeImageUrl(item.image_url)) out.push({ item, mesId });
+      }
+    });
+    return out;
+  };
 
   const chars = getSettings().characters || [];
   const charFilter = el("select", { className: "text_pole" }, [
@@ -841,8 +937,29 @@ export function openGalleryDrawer() {
   ]);
   charFilter.value = "all";
 
+  const searchInput = el("input", {
+    type: "text",
+    className: "text_pole",
+    placeholder: "Tìm theo prompt, seed, hoặc #tin nhắn...",
+    "aria-label": "Tìm kiếm ảnh trong Gallery",
+  });
+
   let wfValue = "all";
+  let sortDesc = true;
   let shownCount = PAGE_SIZE;
+
+  const sortToggleBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "↓ Mới nhất",
+    title: "Đổi thứ tự sắp xếp",
+    onClick: () => {
+      sortDesc = !sortDesc;
+      sortToggleBtn.textContent = sortDesc ? "↓ Mới nhất" : "↑ Cũ nhất";
+      shownCount = PAGE_SIZE;
+      renderGrid();
+    },
+  });
 
   const wfChips = [
     { value: "all", label: "Tất cả" },
@@ -852,12 +969,14 @@ export function openGalleryDrawer() {
     })),
   ];
 
+  const headerCountBadge = el("span", {
+    className: "anima-accordion-badge",
+    text: "0 ảnh",
+  });
   const chipBar = el("div", { className: "anima-chip-group" });
   const countLabel = el("span", { className: "anima-muted", text: "" });
   const grid = el("div", { className: "anima-gallery-grid" });
-  const loadMoreWrap = el("div", {
-    style: "display:flex;justify-content:center;padding:12px 0 4px;",
-  });
+  const loadMoreWrap = el("div", { className: "anima-load-more-wrap" });
 
   const renderChips = () => {
     chipBar.textContent = "";
@@ -882,13 +1001,36 @@ export function openGalleryDrawer() {
     grid.textContent = "";
     loadMoreWrap.textContent = "";
 
+    const allItems = collectAllItems();
+    headerCountBadge.textContent = `${allItems.length} ảnh`;
+
+    const ordered = sortDesc ? [...allItems].reverse() : allItems;
     const cv = charFilter.value || "all";
-    const filtered = allItems.filter(({ item }) => {
+    const q = searchInput.value.trim().toLowerCase();
+
+    const filtered = ordered.filter(({ item, mesId }) => {
       if (wfValue !== "all" && item.workflow_type !== wfValue) return false;
-      if (cv === "all") return true;
-      const list = Array.isArray(item.characters) ? item.characters : [];
-      if (cv === "other") return list.length === 0;
-      return list.includes(cv);
+      if (cv !== "all") {
+        const list = Array.isArray(item.characters) ? item.characters : [];
+        if (cv === "other") {
+          if (list.length !== 0) return false;
+        } else if (!list.includes(cv)) {
+          return false;
+        }
+      }
+      if (q) {
+        const haystack = [
+          `#${mesId}`,
+          String(item.seed ?? ""),
+          item.positive_prompt || "",
+          item.output_label || "",
+          ...(Array.isArray(item.characters) ? item.characters : []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
     });
 
     const visible = filtered.slice(0, shownCount);
@@ -899,7 +1041,10 @@ export function openGalleryDrawer() {
       grid.appendChild(
         el("div", {
           className: "anima-muted",
-          text: "Không có ảnh khớp bộ lọc.",
+          text:
+            allItems.length === 0
+              ? "Chưa có ảnh Anima nào trong cuộc trò chuyện này."
+              : "Không có ảnh khớp bộ lọc.",
         }),
       );
       return;
@@ -967,6 +1112,10 @@ export function openGalleryDrawer() {
     shownCount = PAGE_SIZE;
     renderGrid();
   });
+  searchInput.addEventListener("input", () => {
+    shownCount = PAGE_SIZE;
+    renderGrid();
+  });
   renderChips();
   renderGrid();
 
@@ -974,6 +1123,7 @@ export function openGalleryDrawer() {
     className: "anima-gallery-backdrop anima-modal-backdrop",
   });
   const close = () => {
+    galleryDrawerRefreshFn = null;
     document.removeEventListener("keydown", onKeyDown);
     backdrop.remove();
     syncBodyScrollLock();
@@ -981,38 +1131,52 @@ export function openGalleryDrawer() {
   const onKeyDown = (e) => {
     if (
       e.key === "Escape" &&
+      !document.querySelector(".anima-dialog-backdrop") &&
       !document.querySelector(".anima-lightbox-backdrop")
     ) {
       close();
     }
   };
   document.addEventListener("keydown", onKeyDown);
+  galleryDrawerRefreshFn = renderGrid;
 
   backdrop.appendChild(
-    el("div", { className: "anima-modal anima-modal-wide" }, [
-      el("div", { className: "anima-modal-header" }, [
-        el("div", { className: "anima-modal-title" }, [
-          el("strong", { text: "Anima Gallery" }),
-          el("span", {
-            className: "anima-accordion-badge",
-            text: `${allItems.length} ảnh`,
-          }),
+    el(
+      "div",
+      {
+        className: "anima-modal anima-modal-wide",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": "Anima Gallery",
+      },
+      [
+        el("div", { className: "anima-modal-header" }, [
+          el("div", { className: "anima-modal-title" }, [
+            el("strong", { text: "Anima Gallery" }),
+            headerCountBadge,
+          ]),
+          el("div", { className: "anima-modal-header-actions" }, [
+            sortToggleBtn,
+            el("button", {
+              type: "button",
+              className: "anima-icon-close",
+              text: "×",
+              "aria-label": "Đóng Gallery",
+              onClick: close,
+            }),
+          ]),
         ]),
-        el("button", {
-          type: "button",
-          className: "anima-icon-close",
-          text: "×",
-          "aria-label": "Đóng Gallery",
-          onClick: close,
-        }),
-      ]),
-      el("div", { className: "anima-modal-body" }, [
-        el("div", { className: "anima-toolbar" }, [chipBar, countLabel]),
-        makeField("Lọc nhân vật", charFilter),
-        grid,
-        loadMoreWrap,
-      ]),
-    ]),
+        el("div", { className: "anima-modal-body" }, [
+          el("div", { className: "anima-toolbar" }, [chipBar, countLabel]),
+          el("div", { className: "anima-row anima-row-stack-mobile" }, [
+            makeField("Lọc nhân vật", charFilter),
+            makeField("Tìm kiếm", searchInput),
+          ]),
+          grid,
+          loadMoreWrap,
+        ]),
+      ],
+    ),
   );
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) close();

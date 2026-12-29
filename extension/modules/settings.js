@@ -12,10 +12,13 @@ import {
   makeAccordion,
   makeCheckboxRow,
   makeField,
+  showConfirmDialog,
+  showPromptDialog,
   showToast,
 } from "./dom.js";
 import { decorateAllMessages } from "./gallery.js";
 import { getConnectionProfiles } from "./pipeline.js";
+import { nextFieldId } from "./state.js";
 import {
   createWorkflow,
   deleteWorkflow,
@@ -54,32 +57,34 @@ const WF_CATEGORIES = [
   ["ref", "Reference (SnapRef / IP)"],
   ["image_edit", "Image Edit (Img2Img)"],
   ["upscale", "Upscale"],
-  ["other", "Other"],
+  ["custom", "Custom / Khác"],
 ];
 
 const WF_MODEL_FAMILIES = [
   ["anima", "Anima"],
-  ["flux", "Flux"],
-  ["sdxl", "SDXL / Illustrious"],
-  ["minimax", "MiniMax H3"],
-  ["qwen", "Qwen Image"],
-  ["other", "Other"],
+  ["minimax_h3", "MiniMax H3"],
+  ["custom", "Custom / Khác"],
 ];
 
 const WF_SIZE_MODES = [
-  ["wh", "Width × Height"],
+  ["width_height", "Width × Height"],
   ["resolution_selector", "Resolution Selector"],
-  ["megapixels", "Megapixels"],
-  ["none", "Theo ảnh gốc / Không chỉnh"],
+  ["auto_from_image", "Auto from Image (Img2Img)"],
 ];
 
 const WF_PROMPT_FORMATS = [
   ["tags", "Tags (Danbooru)"],
-  ["danbooru", "Danbooru (Legacy)"],
   ["natural_language", "Natural Language"],
 ];
 
-const EXTRA_PARAM_TYPES = ["text", "number", "boolean", "select"];
+const EXTRA_PARAM_TYPES = [
+  "text",
+  "textarea",
+  "number",
+  "range",
+  "boolean",
+  "select",
+];
 
 function deepClone(obj) {
   try {
@@ -187,6 +192,9 @@ export async function mountSettingsPanel() {
   if (!host || host.querySelector("#anima-image-settings")) return;
 
   const settings = getSettings();
+  let pluginReady = null; // null | true | false
+  let comfyReady = null; // null | true | false
+  let syncReadiness = () => {};
 
   // --- Section 1: Connection & Cloudflare ---
   const connDot = el("span", { className: "anima-status-dot" });
@@ -198,6 +206,16 @@ export async function mountSettingsPanel() {
     connDot.className = `anima-status-dot${state ? ` is-${state}` : ""}`;
     connBadge.className = `anima-accordion-badge${state ? ` is-${state}` : ""}`;
     connBadge.textContent = label;
+    if (label === "Online") {
+      pluginReady = true;
+      comfyReady = true;
+    } else if (label === "Offline") {
+      comfyReady = false;
+    } else if (label === "No Plugin") {
+      pluginReady = false;
+      comfyReady = false;
+    }
+    syncReadiness();
   };
 
   const urlInput = el("input", {
@@ -270,7 +288,13 @@ export async function mountSettingsPanel() {
     className: "anima-mini-btn anima-danger",
     text: "Xóa CF Token",
     onClick: async () => {
-      if (!confirm("Xóa Cloudflare Access Service Token đã lưu?")) return;
+      const ok = await showConfirmDialog({
+        title: "Xóa CF Token?",
+        message: "Xóa Cloudflare Access Service Token đã lưu trên server?",
+        confirmText: "Xóa Token",
+        danger: true,
+      });
+      if (!ok) return;
       try {
         const data = await apiFetch("/config/credentials", {
           method: "POST",
@@ -443,7 +467,7 @@ export async function mountSettingsPanel() {
     });
     const catSelect = makeSelectFromPairs(WF_CATEGORIES, "t2i");
     const familySelect = makeSelectFromPairs(WF_MODEL_FAMILIES, "anima");
-    const sizeModeSelect = makeSelectFromPairs(WF_SIZE_MODES, "wh");
+    const sizeModeSelect = makeSelectFromPairs(WF_SIZE_MODES, "width_height");
     const cloneSelect = el(
       "select",
       { className: "text_pole" },
@@ -474,13 +498,15 @@ export async function mountSettingsPanel() {
             ? {
                 ...deepClone(source),
                 id: cleanId,
+                clone_from: cloneId,
                 name: nameInput.value.trim() || `${source.name || source.id} Copy`,
                 short_label:
                   shortInput.value.trim() || source.short_label || cleanId,
                 category: catSelect.value || source.category || "t2i",
                 model_family:
                   familySelect.value || source.model_family || "anima",
-                size_mode: sizeModeSelect.value || source.size_mode || "wh",
+                size_mode:
+                  sizeModeSelect.value || source.size_mode || "width_height",
               }
             : {
                 id: cleanId,
@@ -494,6 +520,7 @@ export async function mountSettingsPanel() {
           delete body.nodes_summary;
           delete body.exists;
           delete body.node_count;
+          delete body.validation;
           await createWorkflow(body);
           wfAddForm.hidden = true;
           showToast(`Đã tạo workflow "${cleanId}".`, "ok");
@@ -539,6 +566,19 @@ export async function mountSettingsPanel() {
     wfAddForm.appendChild(addStatus);
   };
 
+  const normalizeExtraParamEntry = (ep) => {
+    const copy = deepClone(ep || {});
+    const nodeId = copy.target?.node_id ?? copy.node_id ?? "";
+    const inputKey = copy.target?.input_key ?? copy.input_key ?? "";
+    delete copy.node_id;
+    delete copy.input_key;
+    copy.target = {
+      node_id: nodeId ? String(nodeId) : "",
+      input_key: inputKey ? String(inputKey) : "",
+    };
+    return copy;
+  };
+
   const buildWorkflowCard = (wf) => {
     const id = wf.id;
     let nodesSummary = wf.nodes_summary || {};
@@ -548,11 +588,13 @@ export async function mountSettingsPanel() {
       : Array.isArray(currentNodeMap.output_nodes)
         ? deepClone(currentNodeMap.output_nodes)
         : [];
-    let extraParams = Array.isArray(wf.extra_params)
-      ? deepClone(wf.extra_params)
-      : Array.isArray(currentNodeMap.extra_params)
-        ? deepClone(currentNodeMap.extra_params)
-        : [];
+    let extraParams = (
+      Array.isArray(wf.extra_params) && wf.extra_params.length > 0
+        ? wf.extra_params
+        : Array.isArray(currentNodeMap.extra_params)
+          ? currentNodeMap.extra_params
+          : []
+    ).map(normalizeExtraParamEntry);
     let rawMode = false;
 
     const caps = wf.capabilities || {};
@@ -560,9 +602,21 @@ export async function mountSettingsPanel() {
     const routingCfg = wf.routing || {};
     const defaultsCfg = wf.defaults || {};
 
+    const initialValid = wf.exists
+      ? wf.validation?.valid === true
+        ? "ok"
+        : wf.validation?.valid === false
+          ? "err"
+          : ""
+      : "";
     const validDot = el("span", {
-      className: "anima-status-dot",
-      title: "Chưa validate node_map",
+      className: `anima-status-dot${initialValid ? ` is-${initialValid}` : ""}`,
+      title:
+        initialValid === "ok"
+          ? "Node map hợp lệ"
+          : initialValid === "err"
+            ? `${wf.validation?.issues?.length || 1} lỗi node_map`
+            : "Chưa nạp hoặc chưa validate node_map",
     });
     const nodeCountBadge = el("span", {
       className: `anima-accordion-badge${wf.exists ? " is-ok" : ""}`,
@@ -595,29 +649,65 @@ export async function mountSettingsPanel() {
       className: "text_pole",
       value: wf.short_label || id,
     });
+    const initialColor = /^#[0-9a-fA-F]{6}$/.test(String(wf.badge_color || ""))
+      ? wf.badge_color
+      : "#38bdf8";
+    const colorSwatch = el("input", {
+      type: "color",
+      className: "anima-color-swatch",
+      value: initialColor,
+      "aria-label": "Chọn màu badge",
+    });
     const colorInput = el("input", {
       type: "text",
       className: "text_pole",
-      placeholder: "#4a9eff",
-      value: wf.badge_color || "#4a9eff",
+      placeholder: "#38bdf8",
+      value: wf.badge_color || initialColor,
     });
+    colorSwatch.addEventListener("input", () => {
+      colorInput.value = colorSwatch.value;
+    });
+    colorInput.addEventListener("input", () => {
+      const val = colorInput.value.trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(val)) colorSwatch.value = val;
+    });
+    const colorFieldWrap = el("div", { className: "anima-color-row" }, [
+      colorSwatch,
+      colorInput,
+    ]);
+    const normalizedCategory =
+      wf.category === "other" ? "custom" : wf.category || "t2i";
     const categorySelect = makeSelectFromPairs(
       WF_CATEGORIES,
-      wf.category || "t2i",
+      normalizedCategory,
     );
+    const normalizedFamily =
+      wf.model_family === "minimax"
+        ? "minimax_h3"
+        : ["anima", "minimax_h3", "custom"].includes(wf.model_family)
+          ? wf.model_family
+          : "custom";
     const familySelect = makeSelectFromPairs(
       WF_MODEL_FAMILIES,
-      wf.model_family || "anima",
+      normalizedFamily,
     );
+    const normalizedSizeMode =
+      wf.size_mode === "wh"
+        ? "width_height"
+        : ["width_height", "resolution_selector", "auto_from_image"].includes(
+              wf.size_mode,
+            )
+          ? wf.size_mode
+          : "width_height";
     const sizeModeSelect = makeSelectFromPairs(
       WF_SIZE_MODES,
-      wf.size_mode || "wh",
+      normalizedSizeMode,
     );
 
     // Prompt config
     const promptFormatSelect = makeSelectFromPairs(
       WF_PROMPT_FORMATS,
-      promptCfg.format || "tags",
+      promptCfg.format === "natural_language" ? "natural_language" : "tags",
     );
     const guideKeyInput = el("input", {
       type: "text",
@@ -880,8 +970,7 @@ export async function mountSettingsPanel() {
                 label: "",
                 type: "text",
                 default: "",
-                node_id: "",
-                input_key: "",
+                target: { node_id: "", input_key: "" },
               });
               renderVisualMapper();
             },
@@ -894,6 +983,12 @@ export async function mountSettingsPanel() {
         );
       } else {
         extraParams.forEach((param, idx) => {
+          if (!param.target || typeof param.target !== "object") {
+            param.target = {
+              node_id: param.node_id ? String(param.node_id) : "",
+              input_key: param.input_key ? String(param.input_key) : "",
+            };
+          }
           const keyIn = el("input", {
             type: "text",
             className: "text_pole",
@@ -938,7 +1033,10 @@ export async function mountSettingsPanel() {
                 : String(param.default),
             onChange: () => {
               const raw = defIn.value;
-              if (extraParams[idx].type === "number") {
+              if (
+                extraParams[idx].type === "number" ||
+                extraParams[idx].type === "range"
+              ) {
                 extraParams[idx].default = Number(raw);
               } else if (extraParams[idx].type === "boolean") {
                 extraParams[idx].default = raw === "true" || raw === "1";
@@ -950,7 +1048,7 @@ export async function mountSettingsPanel() {
           const keySel = el("select", {
             className: "text_pole",
             onChange: () => {
-              extraParams[idx].input_key = keySel.value;
+              extraParams[idx].target.input_key = keySel.value;
             },
           });
           const nidSel = el(
@@ -958,21 +1056,26 @@ export async function mountSettingsPanel() {
             {
               className: "text_pole",
               onChange: () => {
-                extraParams[idx].node_id = nidSel.value;
+                const nid = nidSel.value;
+                extraParams[idx].target.node_id = nid;
+                const avail = getOwnInputKeys(nodesSummary, nid);
+                const prevKey = extraParams[idx].target.input_key || "";
+                const nextKey = avail.includes(prevKey)
+                  ? prevKey
+                  : avail[0] || "";
+                extraParams[idx].target.input_key = nextKey;
                 keySel.textContent = "";
-                buildInputKeyOptions(
-                  nodesSummary,
-                  nidSel.value,
-                  extraParams[idx].input_key,
-                ).forEach((o) => keySel.appendChild(o));
+                buildInputKeyOptions(nodesSummary, nid, nextKey).forEach((o) =>
+                  keySel.appendChild(o),
+                );
               },
             },
-            buildNodeIdOptions(nodesSummary, param.node_id),
+            buildNodeIdOptions(nodesSummary, param.target.node_id),
           );
           buildInputKeyOptions(
             nodesSummary,
-            param.node_id,
-            param.input_key,
+            param.target.node_id,
+            param.target.input_key,
           ).forEach((o) => keySel.appendChild(o));
 
           wrap.appendChild(
@@ -1249,7 +1352,7 @@ export async function mountSettingsPanel() {
               outputNodes = deepClone(parsed.output_nodes);
             }
             if (Array.isArray(parsed.extra_params)) {
-              extraParams = deepClone(parsed.extra_params);
+              extraParams = parsed.extra_params.map(normalizeExtraParamEntry);
             }
             rawMode = false;
             rawMapArea.hidden = true;
@@ -1269,14 +1372,22 @@ export async function mountSettingsPanel() {
       className: "anima-mini-btn",
       text: "Clone",
       onClick: async () => {
-        const nextId = prompt("Nhập ID cho bản sao workflow:", `${id}_copy`);
+        const nextId = await showPromptDialog({
+          title: "Clone Workflow",
+          message: `Nhập ID (slug) cho bản sao của "${wf.name || id}":`,
+          defaultValue: `${id}_copy`,
+          placeholder: "vd: anima_t2i_copy",
+          confirmText: "Tạo bản sao",
+        });
         if (!nextId) return;
         const cleanId = slugify(nextId);
         if (!cleanId) return;
         try {
           const cloneBody = sanitizeBackupWorkflowProfile(wf);
           cloneBody.id = cleanId;
+          cloneBody.clone_from = id;
           cloneBody.name = `${wf.name || id} (Copy)`;
+          delete cloneBody.validation;
           await createWorkflow(cloneBody);
           showToast(`Đã clone thành "${cleanId}".`, "ok");
           await loadWorkflowsPanel(false);
@@ -1292,7 +1403,13 @@ export async function mountSettingsPanel() {
       className: "anima-mini-btn anima-danger",
       text: "Xóa",
       onClick: async () => {
-        if (!confirm(`Xóa workflow "${wf.name || id}" (${id})?`)) return;
+        const ok = await showConfirmDialog({
+          title: "Xóa Workflow?",
+          message: `Xóa workflow "${wf.name || id}" (${id}) và file JSON/node_map đi kèm?`,
+          confirmText: "Xóa Workflow",
+          danger: true,
+        });
+        if (!ok) return;
         try {
           await deleteWorkflow(id);
           showToast(`Đã xóa workflow "${id}".`, "ok");
@@ -1325,6 +1442,12 @@ export async function mountSettingsPanel() {
 
     renderVisualMapper();
 
+    const makeSubSection = (title, children, open = false) =>
+      el("details", { className: "anima-wf-sub", open }, [
+        el("summary", { className: "anima-wf-sub-summary", text: title }),
+        el("div", { className: "anima-wf-sub-body" }, children),
+      ]);
+
     return el("details", { className: "anima-wf-card" }, [
       el("summary", { className: "anima-wf-card-summary" }, [
         el("span", { className: "anima-accordion-title-wrap" }, [
@@ -1339,61 +1462,77 @@ export async function mountSettingsPanel() {
       ]),
       el("div", { className: "anima-wf-card-body" }, [
         makeCheckboxRow(`Kích hoạt workflow (${id})`, enabledCb),
-        el("div", { className: "anima-row-2" }, [
-          makeField("Tên hiển thị", nameInput),
-          makeField("Short Label", shortInput),
-        ]),
-        el("div", { className: "anima-row-2" }, [
-          makeField("Badge Color", colorInput),
-          makeField("Category", categorySelect),
-        ]),
-        el("div", { className: "anima-row-2" }, [
-          makeField("Model Family", familySelect),
-          makeField("Size Mode", sizeModeSelect),
-        ]),
-        el("div", { className: "anima-row" }, [
-          makeField("Prompt Format", promptFormatSelect),
-          makeField("Guide Key", guideKeyInput),
-          makeField("Tag Limit", tagLimitInput),
-        ]),
-        el("div", { className: "anima-row" }, [
-          makeCheckboxRow("Auto-route", autoRouteCb),
-          makeField("Priority", priorityInput),
-          makeField("Rule / Condition", ruleInput),
-        ]),
-        el("hr", { className: "anima-divider" }),
-        el("strong", { text: "Capabilities" }),
-        el("div", { className: "anima-row-2" }, [
-          makeCheckboxRow("Negative Prompt", capNegCb),
-          makeCheckboxRow("Supports CFG", capCfgCb),
-          makeCheckboxRow("Supports Refs", capRefsCb),
-          makeField("Max Refs", maxRefsInput),
-          makeCheckboxRow("Init Image (Img2Img)", capInitCb),
-          makeCheckboxRow("SnapRef Controls", capSnapRefCb),
-          makeCheckboxRow("Requires AI Prompt", capAiPromptCb),
-        ]),
-        el("hr", { className: "anima-divider" }),
-        el("strong", { text: "Defaults" }),
-        whDefaultsRow,
-        resDefaultsRow,
-        arDatalist,
-        samplerDatalist,
-        schedulerDatalist,
-        el("div", { className: "anima-row-2" }, [
-          makeField("Steps", defStepsInput),
-          makeField("Test Steps", testStepsInput),
-          makeField("CFG", defCfgInput),
-          makeField("Sampler", defSamplerInput),
-          makeField("Scheduler", defSchedulerInput),
-        ]),
-        el("hr", { className: "anima-divider" }),
         makeField("Nạp file ComfyUI Export (API) JSON", fileInput),
-        el("div", { className: "anima-section-header" }, [
-          el("strong", { text: "Node Map" }),
-          rawToggleBtn,
+        makeSubSection(
+          "Thông tin, Prompt & Routing",
+          [
+            el("div", { className: "anima-row-2" }, [
+              makeField("Tên hiển thị", nameInput),
+              makeField("Short Label", shortInput),
+            ]),
+            el("div", { className: "anima-row-2" }, [
+              el("div", { className: "anima-field" }, [
+                el("label", { text: "Badge Color" }),
+                colorFieldWrap,
+              ]),
+              makeField("Category", categorySelect),
+            ]),
+            el("div", { className: "anima-row-2" }, [
+              makeField("Model Family", familySelect),
+              makeField("Size Mode", sizeModeSelect),
+            ]),
+            el("div", { className: "anima-row" }, [
+              makeField("Prompt Format", promptFormatSelect),
+              makeField("Guide Key", guideKeyInput),
+              makeField("Tag Limit", tagLimitInput),
+            ]),
+            el("div", { className: "anima-row" }, [
+              makeCheckboxRow("Auto-route", autoRouteCb),
+              makeField("Priority", priorityInput),
+              makeField("Rule / Condition", ruleInput),
+            ]),
+          ],
+          !wf.exists,
+        ),
+        makeSubSection("Capabilities & Defaults", [
+          el("div", { className: "anima-row-2" }, [
+            makeCheckboxRow("Negative Prompt", capNegCb),
+            makeCheckboxRow("Supports CFG", capCfgCb),
+            makeCheckboxRow("Supports Refs", capRefsCb),
+            makeField("Max Refs", maxRefsInput),
+            makeCheckboxRow("Init Image (Img2Img)", capInitCb),
+            makeCheckboxRow("SnapRef Controls", capSnapRefCb),
+            makeCheckboxRow("Requires AI Prompt", capAiPromptCb),
+          ]),
+          el("hr", { className: "anima-divider" }),
+          whDefaultsRow,
+          resDefaultsRow,
+          arDatalist,
+          samplerDatalist,
+          schedulerDatalist,
+          el("div", { className: "anima-row-2" }, [
+            makeField("Steps", defStepsInput),
+            makeField("Test Steps", testStepsInput),
+            makeField("CFG", defCfgInput),
+            makeField("Sampler", defSamplerInput),
+            makeField("Scheduler", defSchedulerInput),
+          ]),
         ]),
-        mapperBox,
-        rawMapArea,
+        makeSubSection(
+          "Node Map, Outputs & Extra Params",
+          [
+            el("div", { className: "anima-section-header" }, [
+              el("span", {
+                className: "anima-muted",
+                text: "Ánh xạ node JSON cho ComfyUI",
+              }),
+              rawToggleBtn,
+            ]),
+            mapperBox,
+            rawMapArea,
+          ],
+          Boolean(wf.exists),
+        ),
         el("div", { className: "anima-bar-actions" }, [
           saveWfBtn,
           validateBtn,
@@ -1418,15 +1557,18 @@ export async function mountSettingsPanel() {
         wfListHost.appendChild(buildWorkflowCard(wf));
       }
       if (!wfAddForm.hidden) buildWfAddForm();
-    } catch {
+      syncReadiness();
+    } catch (err) {
+      console.error("[anima-image] loadWorkflowsPanel failed:", err);
       wfBadge.textContent = "Lỗi tải";
       wfBadge.className = "anima-accordion-badge is-err";
       wfListHost.appendChild(
         el("span", {
           className: "anima-muted",
-          text: "Không tải được danh sách workflow từ plugin.",
+          text: `Không tải được danh sách workflow: ${err?.message || err}`,
         }),
       );
+      syncReadiness();
     }
   };
 
@@ -1457,6 +1599,7 @@ export async function mountSettingsPanel() {
     ].filter(Boolean).length;
     llmBadge.textContent = `${configured}/2 profiles`;
     llmBadge.className = `anima-accordion-badge${configured === 2 ? " is-ok" : ""}`;
+    syncReadiness();
   };
   updateLlmBadge();
 
@@ -1547,25 +1690,26 @@ export async function mountSettingsPanel() {
   orchNoteInput.value = settings.orchestrator_custom_note || "";
 
   const makeGuideControl = (labelText, settingKey) => {
-    const info = el("span", {
-      className: "anima-muted",
-      text: settings[settingKey]
-        ? `Đã lưu ${settings[settingKey].length} ký tự`
-        : "Chưa có nội dung",
-    });
+    const info = el("span", { className: "anima-muted" });
     const area = el("textarea", {
       className: "text_pole",
       rows: "3",
       placeholder: "Paste nội dung hoặc nạp file .txt bên dưới",
       onChange: () => {
         settings[settingKey] = area.value;
-        info.textContent = area.value
-          ? `Đã lưu ${area.value.length} ký tự`
-          : "Chưa có nội dung";
+        sync();
         saveSettings();
+        syncReadiness();
       },
     });
-    area.value = settings[settingKey] || "";
+    const sync = () => {
+      const val = String(settings[settingKey] || "");
+      area.value = val;
+      info.textContent = val
+        ? `Đã lưu ${val.length} ký tự`
+        : "Chưa có nội dung";
+    };
+    sync();
     const fileBtn = el("input", {
       type: "file",
       accept: ".txt,.md,text/plain",
@@ -1578,14 +1722,27 @@ export async function mountSettingsPanel() {
         settings[settingKey] = text;
         info.textContent = `Đã nạp ${f.name} (${text.length} ký tự)`;
         saveSettings();
+        syncReadiness();
       },
     });
-    return el("div", { className: "anima-field" }, [
-      makeField(labelText, area),
-      makeField("Nạp từ file .txt", fileBtn),
-      info,
-    ]);
+    return {
+      node: el("div", { className: "anima-field" }, [
+        makeField(labelText, area),
+        makeField("Nạp từ file .txt", fileBtn),
+        info,
+      ]),
+      sync,
+    };
   };
+
+  const t2iGuideCtrl = makeGuideControl(
+    "T2I Guide (anima-t2i-en.txt)",
+    "t2i_guide_text",
+  );
+  const snaprefGuideCtrl = makeGuideControl(
+    "SnapRef Guide (anima-snapref-en.txt)",
+    "snapref_guide_text",
+  );
 
   // Custom Guides Manager
   const customGuidesHost = el("div", { className: "anima-char-section" });
@@ -1616,6 +1773,7 @@ export async function mountSettingsPanel() {
             ? `Đã lưu ${area.value.length} ký tự`
             : "Trống";
           saveSettings();
+          syncReadiness();
         },
       });
       area.value = String(guides[key] || "");
@@ -1631,6 +1789,7 @@ export async function mountSettingsPanel() {
           settings.custom_guides[key] = text;
           info.textContent = `Đã nạp ${f.name} (${text.length} ký tự)`;
           saveSettings();
+          syncReadiness();
         },
       });
       customGuidesHost.appendChild(
@@ -1641,11 +1800,18 @@ export async function mountSettingsPanel() {
               type: "button",
               className: "anima-mini-btn anima-danger",
               text: "Xóa Guide",
-              onClick: () => {
-                if (!confirm(`Xóa custom guide "${key}"?`)) return;
+              onClick: async () => {
+                const ok = await showConfirmDialog({
+                  title: "Xóa Custom Guide?",
+                  message: `Xóa custom guide "${key}"?`,
+                  confirmText: "Xóa Guide",
+                  danger: true,
+                });
+                if (!ok) return;
                 delete settings.custom_guides[key];
                 saveSettings();
                 renderCustomGuides();
+                syncReadiness();
               },
             }),
           ]),
@@ -1662,11 +1828,13 @@ export async function mountSettingsPanel() {
     type: "button",
     className: "anima-mini-btn",
     text: "+ Thêm Guide",
-    onClick: () => {
-      const rawKey = prompt(
-        "Nhập guide_key (slug, vd: minimax_h3_edit_guide):",
-        "",
-      );
+    onClick: async () => {
+      const rawKey = await showPromptDialog({
+        title: "Thêm Custom Guide",
+        message: "Nhập guide_key (slug, vd: minimax_h3_edit_guide):",
+        placeholder: "minimax_h3_edit_guide",
+        confirmText: "Thêm Guide",
+      });
       if (!rawKey) return;
       const key = slugify(rawKey);
       if (!key) return;
@@ -1806,9 +1974,11 @@ export async function mountSettingsPanel() {
 
         if (typeof data.t2i_guide_text === "string") {
           settings.t2i_guide_text = data.t2i_guide_text;
+          t2iGuideCtrl.sync();
         }
         if (typeof data.snapref_guide_text === "string") {
           settings.snapref_guide_text = data.snapref_guide_text;
+          snaprefGuideCtrl.sync();
         }
         if (typeof data.orchestrator_custom_note === "string") {
           settings.orchestrator_custom_note = data.orchestrator_custom_note;
@@ -1827,6 +1997,7 @@ export async function mountSettingsPanel() {
           modelBadge.textContent = ckptShort(settings.active_checkpoint);
         }
         saveSettings();
+        syncReadiness();
 
         let wfImported = 0;
         if (Array.isArray(data.workflows)) {
@@ -1835,6 +2006,7 @@ export async function mountSettingsPanel() {
           for (const wf of data.workflows) {
             const cleanWf = sanitizeBackupWorkflowProfile(wf);
             if (!cleanWf) continue;
+            delete cleanWf.validation;
             if (existingIds.has(cleanWf.id)) {
               await updateWorkflow(cleanWf.id, cleanWf);
             } else {
@@ -1910,11 +2082,8 @@ export async function mountSettingsPanel() {
       className: "anima-muted",
       text: "Tự động điền sẵn vào ô Lời nhắc kèm Điều phối trong Preview Modal (chỉ gửi cho Orchestrator Tầng 1).",
     }),
-    makeGuideControl("T2I Guide (anima-t2i-en.txt)", "t2i_guide_text"),
-    makeGuideControl(
-      "SnapRef Guide (anima-snapref-en.txt)",
-      "snapref_guide_text",
-    ),
+    t2iGuideCtrl.node,
+    snaprefGuideCtrl.node,
     el("hr", { className: "anima-divider" }),
     el("div", { className: "anima-section-header" }, [
       el("strong", { text: "Custom Guides" }),
@@ -1940,6 +2109,106 @@ export async function mountSettingsPanel() {
     ],
   );
 
+  // --- Setup Readiness Strip ---
+  const readinessStrip = el("div", {
+    className: "anima-readiness-strip",
+    role: "status",
+    "aria-label": "Trạng thái sẵn sàng Anima Image",
+  });
+  const focusAccordion = (acc) => {
+    if (!acc) return;
+    acc.open = true;
+    acc.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+  syncReadiness = () => {
+    readinessStrip.textContent = "";
+    const wfList = getWorkflowList();
+    const loadedWfs = wfList.filter((w) => w?.exists).length;
+    const validWfs = wfList.filter(
+      (w) => w?.exists && w?.validation?.valid !== false,
+    ).length;
+    const llmCount = [
+      settings.orchestrator_profile_id,
+      settings.worker_profile_id,
+    ].filter(Boolean).length;
+    const hasGuide = Boolean(
+      settings.t2i_guide_text?.trim() ||
+        settings.snapref_guide_text?.trim() ||
+        Object.values(settings.custom_guides || {}).some((v) =>
+          String(v || "").trim(),
+        ),
+    );
+
+    const items = [
+      {
+        label: "Plugin",
+        state: pluginReady === true ? "ok" : pluginReady === false ? "err" : "warn",
+        title:
+          pluginReady === true
+            ? "Server plugin anima-bridge hoạt động"
+            : pluginReady === false
+              ? "Chưa phát hiện server plugin anima-bridge"
+              : "Đang kiểm tra plugin...",
+        target: connAccordion,
+      },
+      {
+        label: "ComfyUI",
+        state: comfyReady === true ? "ok" : comfyReady === false ? "err" : "",
+        title:
+          comfyReady === true
+            ? "ComfyUI Online"
+            : comfyReady === false
+              ? "ComfyUI Offline (bấm Test Connection)"
+              : "Chưa bấm Test Connection",
+        target: connAccordion,
+      },
+      {
+        label: `WF ${validWfs}/${wfList.length}`,
+        state: validWfs > 0 ? "ok" : loadedWfs > 0 ? "err" : "warn",
+        title:
+          validWfs > 0
+            ? `${validWfs} workflow sẵn sàng`
+            : "Chưa nạp hoặc chưa hợp lệ workflow JSON",
+        target: wfAccordion,
+      },
+      {
+        label: `LLM ${llmCount}/2`,
+        state: llmCount === 2 ? "ok" : "warn",
+        title: "Orchestrator & Worker Connection Profiles",
+        target: llmAccordion,
+      },
+      {
+        label: "Guides",
+        state: hasGuide ? "ok" : "warn",
+        title: hasGuide
+          ? "Đã có prompt guide"
+          : "Chưa nạp guide .txt cho Worker LLM",
+        target: llmAccordion,
+      },
+    ];
+
+    for (const item of items) {
+      readinessStrip.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            className: `anima-readiness-chip${item.state ? ` is-${item.state}` : ""}`,
+            title: item.title,
+            onClick: () => focusAccordion(item.target),
+          },
+          [
+            el("span", {
+              className: `anima-status-dot${item.state ? ` is-${item.state}` : ""}`,
+            }),
+            el("span", { text: item.label }),
+          ],
+        ),
+      );
+    }
+  };
+  syncReadiness();
+
   host.appendChild(
     el(
       "div",
@@ -1958,6 +2227,7 @@ export async function mountSettingsPanel() {
             ],
           ),
           el("div", { className: "inline-drawer-content anima-settings-body" }, [
+            readinessStrip,
             connAccordion,
             modelAccordion,
             wfAccordion,
@@ -1977,11 +2247,13 @@ export async function mountSettingsPanel() {
     });
     if (res.ok) {
       const cfg = await res.json();
+      pluginReady = true;
       if (cfg?.target_url) urlInput.value = cfg.target_url;
       if (cfg?.max_concurrent_jobs !== undefined) {
         maxConcurrentInput.value = String(cfg.max_concurrent_jobs);
       }
       updateCfBadge(cfg);
+      syncReadiness();
     } else if (res.status === 404) {
       statusEl.className = "anima-status is-err";
       statusEl.textContent =
@@ -1989,7 +2261,8 @@ export async function mountSettingsPanel() {
       setConnState("err", "No Plugin");
     }
   } catch {
-    // Ignore if server not ready yet
+    pluginReady = false;
+    syncReadiness();
   }
   loadWorkflowsPanel(true);
 }

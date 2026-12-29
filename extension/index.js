@@ -180,6 +180,17 @@ function init() {
   initJobSync();
 
   document.addEventListener("click", handleDelegatedClick, true);
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const trigger = e.target?.closest?.(".anima-trigger-btn");
+      if (!trigger) return;
+      e.preventDefault();
+      trigger.click();
+    },
+    true,
+  );
 
   const ev = ctx.eventSource;
   const types = ctx.eventTypes || ctx.event_types || {};
