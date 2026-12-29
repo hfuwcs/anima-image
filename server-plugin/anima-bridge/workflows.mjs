@@ -116,6 +116,44 @@ function pickBestResolutionSelector(entries) {
   return selectors[0];
 }
 
+function pickBestCfgGuider(entries) {
+  const guiders = entries.filter(
+    ([, n]) => n?.class_type === "CFGGuider" && n?.inputs && "cfg" in n.inputs,
+  );
+  if (guiders.length === 0) return null;
+  if (guiders.length === 1) return guiders[0];
+
+  const guiderIds = new Set(guiders.map(([id]) => String(id)));
+  const samplerTypes = new Set([
+    "SamplerCustomAdvanced",
+    "SamplerCustom",
+    "KSampler",
+    "KSamplerAdvanced",
+  ]);
+
+  // Prefer CFGGuider wired into an active sampler node
+  for (const [, node] of entries) {
+    if (samplerTypes.has(node?.class_type)) {
+      for (const val of Object.values(node.inputs || {})) {
+        if (isLink(val) && guiderIds.has(String(val[0]))) {
+          return guiders.find(([id]) => String(id) === String(val[0]));
+        }
+      }
+    }
+  }
+
+  // Fallback: prefer CFGGuider referenced by any other node
+  for (const [, node] of entries) {
+    for (const val of Object.values(node.inputs || {})) {
+      if (isLink(val) && guiderIds.has(String(val[0]))) {
+        return guiders.find(([id]) => String(id) === String(val[0]));
+      }
+    }
+  }
+
+  return guiders[0];
+}
+
 export function suggestNodeMap(wf, category = "t2i") {
   const isImageEditOrUpscale = category === "image_edit" || category === "upscale";
   const isSnapRefHint = category === "ref" || category === "anima_snapref_v3";
@@ -182,25 +220,6 @@ export function suggestNodeMap(wf, category = "t2i") {
       map.seed = { node_id: id, input_key: "noise_seed" };
     } else if (!map.seed.node_id && type === "KSampler" && "seed" in inp) {
       map.seed = { node_id: id, input_key: "seed" };
-    }
-
-    if (type === "CFGGuider" && "cfg" in inp) {
-      hasCfgGuider = true;
-      if (!map.cfg.node_id) {
-        map.cfg = { node_id: id, input_key: "cfg" };
-        if (isLink(inp.positive) && !map.positive_prompt.node_id) {
-          const targetId = String(inp.positive[0]);
-          const targetInp = wf[targetId]?.inputs || {};
-          const key = "text" in targetInp ? "text" : "value" in targetInp ? "value" : "text";
-          map.positive_prompt = { node_id: targetId, input_key: key };
-        }
-        if (isLink(inp.negative) && !map.negative_prompt.node_id) {
-          const targetId = String(inp.negative[0]);
-          const targetInp = wf[targetId]?.inputs || {};
-          const key = "text" in targetInp ? "text" : "value" in targetInp ? "value" : "text";
-          map.negative_prompt = { node_id: targetId, input_key: key };
-        }
-      }
     }
 
     if (type === "BasicGuider") {
@@ -291,6 +310,27 @@ export function suggestNodeMap(wf, category = "t2i") {
         node_id: id,
         label: node._meta?.title || `Output ${id}`,
       });
+    }
+  }
+
+  // CFGGuider selection (prefer one wired to an active sampler node)
+  const bestCfg = pickBestCfgGuider(entries);
+  if (bestCfg) {
+    const [cfgId, cfgNode] = bestCfg;
+    const cfgInp = cfgNode?.inputs || {};
+    hasCfgGuider = true;
+    map.cfg = { node_id: cfgId, input_key: "cfg" };
+    if (isLink(cfgInp.positive) && !map.positive_prompt.node_id) {
+      const targetId = String(cfgInp.positive[0]);
+      const targetInp = wf[targetId]?.inputs || {};
+      const key = "text" in targetInp ? "text" : "value" in targetInp ? "value" : "text";
+      map.positive_prompt = { node_id: targetId, input_key: key };
+    }
+    if (isLink(cfgInp.negative) && !map.negative_prompt.node_id) {
+      const targetId = String(cfgInp.negative[0]);
+      const targetInp = wf[targetId]?.inputs || {};
+      const key = "text" in targetInp ? "text" : "value" in targetInp ? "value" : "text";
+      map.negative_prompt = { node_id: targetId, input_key: key };
     }
   }
 

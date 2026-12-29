@@ -10,10 +10,21 @@ export const CHECKPOINTS = [
   "anima-base-v1.0.safetensors",
 ];
 
+export const ANIMA_CHECKPOINT_GUIDANCE = {
+  "anima-aesthetic-v1.1.safetensors":
+    "Omit all score_* tags. Rich anime lighting and surface finish work natively without score tags.",
+  "Anima-2.9B-preview-v1.safetensors":
+    "Omit all score_* tags. Add 2-3 luster boosters (glossy skin, rim lighting, light blush, shiny skin) for alluring finish; place known character name, series early with core appearance tags.",
+  "AnimaYume_v15_base.safetensors":
+    "Specify explicit directional light tags (sunbeams, lantern, moonlight, rim lighting) to avoid flat shading; optional score_7 in POSITIVE is allowed on Base/Yume.",
+  "anima-base-v1.0.safetensors":
+    "Specify explicit directional light tags (sunbeams, lantern, moonlight, rim lighting) to avoid flat shading; optional score_7 in POSITIVE is allowed on Base/Yume.",
+};
+
 export const DEFAULT_NEGATIVE_PROMPT = [
   "worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration,",
   "bad anatomy, extra fingers, deformed hands, watermark, signature, text,",
-  "3d, photorealistic, bad proportions, cropped leg",
+  "3d, photorealistic, flat lighting, plain background",
 ].join(" ");
 
 export const SAMPLER_PRESETS = [

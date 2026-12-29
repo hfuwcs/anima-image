@@ -1,4 +1,5 @@
 import {
+  ANIMA_CHECKPOINT_GUIDANCE,
   DEFAULT_NEGATIVE_PROMPT,
   POS_RANK,
   SAMPLER_PRESETS,
@@ -13,6 +14,91 @@ import {
   getStCardByAvatar,
 } from "./context.js";
 import { getWorkflowById, getWorkflowList } from "./workflows.js";
+
+const VALID_RATINGS = new Set(["safe", "sensitive", "nsfw"]);
+const NEGATIVE_PLACEHOLDERS = new Set([
+  "none",
+  "(none)",
+  "n/a",
+  "na",
+  "-",
+  "—",
+  "null",
+  "nothing",
+  "empty",
+]);
+
+function normalizeRating(rawRating) {
+  const clean = String(rawRating || "").trim().toLowerCase();
+  return VALID_RATINGS.has(clean) ? clean : "safe";
+}
+
+function normalizePlainTag(tag) {
+  return String(tag || "")
+    .replace(/^\(+/, "")
+    .replace(/(?::[\d.]+)?\)+$/, "")
+    .trim()
+    .toLowerCase();
+}
+
+function splitTopLevelTags(text) {
+  const out = [];
+  let buf = "";
+  let depth = 0;
+  let escaped = false;
+  for (const ch of String(text || "")) {
+    if (escaped) {
+      buf += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      buf += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      buf += ch;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth > 0) depth -= 1;
+      buf += ch;
+      continue;
+    }
+    if (ch === "," && depth === 0) {
+      const t = buf.trim();
+      if (t) out.push(t);
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  const tail = buf.trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function extractArtistHandles(styleStrings) {
+  const handles = new Set();
+  for (const s of styleStrings) {
+    for (const m of String(s || "").matchAll(/@([a-zA-Z0-9_.-]+)/g)) {
+      handles.add(m[1].toLowerCase());
+    }
+  }
+  return handles;
+}
+
+export function isAnimaWorkflow(wf, workflowType) {
+  const resolvedWf = wf || getWorkflowById(workflowType);
+  if (resolvedWf?.prompt?.format === "natural_language") return false;
+  if (resolvedWf?.model_family) {
+    return resolvedWf.model_family === "anima";
+  }
+  const id = String(workflowType || resolvedWf?.id || "");
+  return id === "anima_t2i" || id === "anima_snapref_v3";
+}
 
 export function getConnectionProfiles() {
   const profiles = getCtx()?.extensionSettings?.connectionManager?.profiles;
@@ -124,7 +210,6 @@ function selectAutoRouteWorkflow(hasRefMax2Chars) {
 
 export function routeScene(scene, registry, options = {}) {
   const mode = options.modeOverride || "Character & Style";
-  const keepStyleInSnapRef = mode === "Character";
   const charMap = new Map((registry || []).map((c) => [c.id, c]));
 
   const resolved = (scene.characters || []).map((c) => {
@@ -142,10 +227,22 @@ export function routeScene(scene, registry, options = {}) {
     withRef.length > 0 &&
     resolved.length <= 2;
 
-  const chosenWf = selectAutoRouteWorkflow(hasRefMax2Chars);
-  const wfId = chosenWf?.id || (hasRefMax2Chars ? "anima_snapref_v3" : "anima_t2i");
+  const chosenWf = options.workflowIdOverride
+    ? getWorkflowById(options.workflowIdOverride) || selectAutoRouteWorkflow(hasRefMax2Chars)
+    : selectAutoRouteWorkflow(hasRefMax2Chars);
+  const wfId =
+    chosenWf?.id ||
+    options.workflowIdOverride ||
+    (hasRefMax2Chars ? "anima_snapref_v3" : "anima_t2i");
+  const isAnima = isAnimaWorkflow(chosenWf, wfId);
+  const supportsSnapRef = Boolean(
+    chosenWf?.capabilities?.supports_snapref ||
+      chosenWf?.capabilities?.supports_snapref_controls ||
+      wfId === "anima_snapref_v3",
+  );
   const isRefRoute =
-    Boolean(chosenWf?.capabilities?.supports_refs) && hasRefMax2Chars;
+    Boolean(chosenWf?.capabilities?.supports_refs) &&
+    (hasRefMax2Chars || Boolean(options.forceRefRoute));
   const wfDefaults = chosenWf?.defaults || {};
 
   const baseEnv = {
@@ -157,7 +254,7 @@ export function routeScene(scene, registry, options = {}) {
     },
     lighting_and_mood: String(scene.lighting_and_mood || ""),
     camera_framing: String(scene.camera_framing || ""),
-    rating: String(scene.rating || "safe"),
+    rating: normalizeRating(scene.rating),
   };
   const characterIds = Array.from(
     new Set(resolved.filter((x) => x.rec).map((x) => x.rec.id)),
@@ -165,13 +262,15 @@ export function routeScene(scene, registry, options = {}) {
 
   if (!isRefRoute) {
     const preset = SAMPLER_PRESETS[0];
-    const pinnedStyleTags = Array.from(
-      new Set(
-        resolved
-          .map((x) => String(x.rec?.style_tags || "").trim())
-          .filter(Boolean),
-      ),
-    );
+    const pinnedStyleTags = isAnima
+      ? Array.from(
+          new Set(
+            resolved
+              .map((x) => String(x.rec?.style_tags || "").trim())
+              .filter(Boolean),
+          ),
+        )
+      : [];
     return {
       scene_index: scene.scene_index || 1,
       workflow_type: wfId,
@@ -185,13 +284,15 @@ export function routeScene(scene, registry, options = {}) {
       steps: Number.isFinite(Number(wfDefaults.steps))
         ? Number(wfDefaults.steps)
         : preset.steps,
+      rating: baseEnv.rating,
+      character_count: resolved.length,
       snapref_params: null,
       refs: [],
       character_ids: characterIds,
       pinned_style_tags: pinnedStyleTags,
       worker_payload: {
         workflow: wfId,
-        has_custom_style: pinnedStyleTags.length > 0,
+        ...(isAnima ? { has_custom_style: pinnedStyleTags.length > 0 } : {}),
         characters: resolved.map((x) => ({
           display_name: x.raw.display_name || x.rec?.name || "character",
           position_hint: x.raw.position_hint || "center",
@@ -204,30 +305,44 @@ export function routeScene(scene, registry, options = {}) {
   }
 
   const preset = SAMPLER_PRESETS[1];
+  const isStyleOnly = supportsSnapRef && mode === "Style";
+  const keepStyleInSnapRef = supportsSnapRef && mode === "Character";
   const sortedWithRef = [...withRef].sort(
     (a, b) =>
       (POS_RANK[a.raw.position_hint] ?? 1) -
       (POS_RANK[b.raw.position_hint] ?? 1),
   );
-  const twoChars = resolved.length === 2;
-  const allRefsMatchOutfit = sortedWithRef.every((x) =>
-    Boolean(x.raw.outfit_matches_ref),
-  );
-  const fidelity = allRefsMatchOutfit ? 0.9 : 0.65;
+  const adapterTwoChars =
+    supportsSnapRef && !isStyleOnly && mode !== "Mix" && sortedWithRef.length >= 2;
+  const allRefsMatchOutfit = isStyleOnly
+    ? true
+    : sortedWithRef.every((x) => Boolean(x.raw.outfit_matches_ref));
+  const fidelity = isStyleOnly ? 0.9 : allRefsMatchOutfit ? 0.9 : 0.65;
   const maxRefs = Number(chosenWf?.capabilities?.max_refs) || 2;
   const refs = sortedWithRef.slice(0, maxRefs).map((x) => x.ref.filename);
 
-  const pinnedStyleTags = keepStyleInSnapRef
-    ? Array.from(
-        new Set(
-          resolved
-            .map((x) => String(x.rec?.style_tags || "").trim())
-            .filter(Boolean),
-        ),
-      )
-    : [];
+  const pinnedStyleTags =
+    isAnima && keepStyleInSnapRef
+      ? Array.from(
+          new Set(
+            resolved
+              .map((x) => String(x.rec?.style_tags || "").trim())
+              .filter(Boolean),
+          ),
+        )
+      : [];
 
   const payloadChars = resolved.map((x) => {
+    if (isStyleOnly) {
+      return {
+        display_name: x.raw.display_name || x.rec?.name || "character",
+        position_hint: x.raw.position_hint || "center",
+        has_ref: false,
+        ref_slot: null,
+        identity_tags: x.rec?.identity_tags || "",
+        current_outfit_description: x.raw.current_outfit_description || "",
+      };
+    }
     const hasRef = x.ref !== null;
     const outfitMatches = hasRef && Boolean(x.raw.outfit_matches_ref);
     const refSlot = hasRef ? sortedWithRef.indexOf(x) + 1 : null;
@@ -260,16 +375,24 @@ export function routeScene(scene, registry, options = {}) {
     steps: Number.isFinite(Number(wfDefaults.steps))
       ? Number(wfDefaults.steps)
       : preset.steps,
-    snapref_params: { mode, two_characters: twoChars, fidelity },
+    rating: baseEnv.rating,
+    character_count: resolved.length,
+    snapref_params: supportsSnapRef
+      ? { mode, two_characters: adapterTwoChars, fidelity }
+      : null,
     refs,
     character_ids: characterIds,
     pinned_style_tags: pinnedStyleTags,
     worker_payload: {
       workflow: wfId,
-      snapref_mode: mode,
-      two_characters: twoChars,
-      outfit_swap_mode: !allRefsMatchOutfit,
-      has_custom_style: pinnedStyleTags.length > 0,
+      ...(supportsSnapRef
+        ? {
+            snapref_mode: mode,
+            two_characters: adapterTwoChars,
+            outfit_swap_mode: isStyleOnly ? false : !allRefsMatchOutfit,
+          }
+        : {}),
+      ...(isAnima ? { has_custom_style: pinnedStyleTags.length > 0 } : {}),
       characters: payloadChars,
       ...baseEnv,
     },
@@ -277,29 +400,38 @@ export function routeScene(scene, registry, options = {}) {
 }
 
 export function stripScoreTags(prompt, checkpoint, stripPatterns = null) {
+  const raw = String(prompt || "").trim();
   const lower = String(checkpoint || "").toLowerCase();
   const patterns = Array.isArray(stripPatterns)
     ? stripPatterns
     : SCORE_STRIP_CKPTS;
   if (
+    !raw ||
     patterns.length === 0 ||
     !patterns.some((k) => lower.includes(String(k).toLowerCase()))
   ) {
-    return { text: String(prompt || "").trim(), removed: [] };
+    return { text: raw, removed: [] };
   }
+  const paragraphs = raw.split(/\r?\n\s*\r?\n/);
+  const tagBlock = paragraphs[0] || "";
+  const restParagraphs = paragraphs.slice(1);
   const removed = [];
-  const kept = String(prompt || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter((tag) => {
-      if (!tag) return false;
-      if (/^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(tag)) {
-        removed.push(tag);
-        return false;
-      }
-      return true;
-    });
-  return { text: kept.join(", "), removed };
+  const kept = splitTopLevelTags(tagBlock).filter((tag) => {
+    if (!tag) return false;
+    if (/^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(tag)) {
+      removed.push(tag);
+      return false;
+    }
+    return true;
+  });
+  if (removed.length === 0) {
+    return { text: raw, removed: [] };
+  }
+  const mergedFirst = kept.join(", ");
+  const text = [mergedFirst, ...restParagraphs]
+    .filter((p) => p !== "")
+    .join("\n\n");
+  return { text, removed };
 }
 
 export function stripCodeFences(s) {
@@ -312,7 +444,8 @@ export function stripCodeFences(s) {
 
 export function parseWorkerOutput(rawText, activeCheckpoint, workflowType) {
   const wf = getWorkflowById(workflowType);
-  const promptFormat = wf?.prompt?.format || "danbooru";
+  const isAnima = isAnimaWorkflow(wf, workflowType);
+  const promptFormat = wf?.prompt?.format || (isAnima ? "tags" : "danbooru");
   const isNatural = promptFormat === "natural_language";
   const cleaned = String(rawText || "")
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
@@ -343,34 +476,50 @@ export function parseWorkerOutput(rawText, activeCheckpoint, workflowType) {
   }
 
   const rawNeg =
-    rawNegText ||
-    (wf?.capabilities?.supports_negative_prompt === false
+    wf?.capabilities?.supports_negative_prompt === false
       ? ""
-      : getSettings().default_negative_prompt || DEFAULT_NEGATIVE_PROMPT);
+      : rawNegText || getSettings().default_negative_prompt || DEFAULT_NEGATIVE_PROMPT;
 
-  const shouldSkipScoreStrip =
-    isNatural ||
-    (Array.isArray(wf?.prompt?.strip_score_on) &&
-      wf.prompt.strip_score_on.length === 0);
+  const stripPatterns = Array.isArray(wf?.prompt?.strip_score_on)
+    ? wf.prompt.strip_score_on
+    : isAnima
+      ? SCORE_STRIP_CKPTS
+      : [];
 
-  const { text: positive, removed } = shouldSkipScoreStrip
+  const shouldSkipScoreStrip = isNatural || stripPatterns.length === 0;
+
+  const posStripped = shouldSkipScoreStrip
     ? { text: rawPos, removed: [] }
-    : stripScoreTags(rawPos, activeCheckpoint, wf?.prompt?.strip_score_on);
+    : stripScoreTags(rawPos, activeCheckpoint, stripPatterns);
+  const negStripped =
+    shouldSkipScoreStrip || !rawNeg
+      ? { text: rawNeg, removed: [] }
+      : stripScoreTags(rawNeg, activeCheckpoint, stripPatterns);
+  const removed = [...posStripped.removed, ...negStripped.removed];
 
   const defaultLimit = workflowType === "anima_snapref_v3" ? 40 : 48;
-  const tagLimit = Number.isFinite(Number(wf?.prompt?.tag_limit))
-    ? Number(wf.prompt.tag_limit)
-    : defaultLimit;
-  const tagCount = isNatural ? 0 : countPromptTags(positive);
+  const configuredLimit = wf?.prompt?.tag_limit;
+  let tagLimit = null;
+  if (!isNatural) {
+    if (configuredLimit === null || configuredLimit === undefined) {
+      tagLimit = isAnima ? defaultLimit : null;
+    } else {
+      const n = Number(configuredLimit);
+      tagLimit = Number.isFinite(n) && n > 0 ? n : null;
+    }
+  }
+  const tagCount = isNatural ? 0 : countPromptTags(posStripped.text);
+  const overLimit = tagLimit !== null ? tagCount > tagLimit : false;
 
   return {
     ok: true,
-    positive,
-    negative: rawNeg,
+    positive: posStripped.text,
+    negative: negStripped.text,
+    raw_negative: rawNegText,
     stripped_score_tags: removed,
     tag_count: tagCount,
-    tag_limit: isNatural ? null : tagLimit,
-    over_limit: isNatural ? false : tagCount > tagLimit,
+    tag_limit: tagLimit,
+    over_limit: overLimit,
   };
 }
 
@@ -560,55 +709,6 @@ export async function runOrchestrator(mesId, signal, options = {}) {
   throw new Error(`Orchestrator lỗi JSON/schema sau 2 lần thử: ${lastError}`);
 }
 
-function splitTopLevelTags(text) {
-  const out = [];
-  let buf = "";
-  let depth = 0;
-  let escaped = false;
-  for (const ch of String(text || "")) {
-    if (escaped) {
-      buf += ch;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      buf += ch;
-      escaped = true;
-      continue;
-    }
-    if (ch === "(") {
-      depth += 1;
-      buf += ch;
-      continue;
-    }
-    if (ch === ")") {
-      if (depth > 0) depth -= 1;
-      buf += ch;
-      continue;
-    }
-    if (ch === "," && depth === 0) {
-      const t = buf.trim();
-      if (t) out.push(t);
-      buf = "";
-      continue;
-    }
-    buf += ch;
-  }
-  const tail = buf.trim();
-  if (tail) out.push(tail);
-  return out;
-}
-
-function extractArtistHandles(styleStrings) {
-  const handles = new Set();
-  for (const s of styleStrings) {
-    for (const m of String(s || "").matchAll(/@([a-zA-Z0-9_.-]+)/g)) {
-      handles.add(m[1].toLowerCase());
-    }
-  }
-  return handles;
-}
-
 export function applyPinnedStyleTags(positive, pinnedStyleTags) {
   const styles = Array.isArray(pinnedStyleTags)
     ? pinnedStyleTags.map((s) => String(s || "").trim()).filter(Boolean)
@@ -623,11 +723,7 @@ export function applyPinnedStyleTags(positive, pinnedStyleTags) {
   const restParagraphs = paragraphs.slice(1);
 
   const keptTags = splitTopLevelTags(tagBlock).filter((tag) => {
-    const plain = tag
-      .replace(/^\(+/, "")
-      .replace(/(?::[\d.]+)?\)+$/, "")
-      .trim()
-      .toLowerCase();
+    const plain = normalizePlainTag(tag);
     // Strip masterpiece when custom style_tags are supplied
     if (plain === "masterpiece") {
       removed.push(tag);
@@ -649,6 +745,129 @@ export function applyPinnedStyleTags(positive, pinnedStyleTags) {
   return { text: finalText, removed };
 }
 
+export function assembleAnimaPrompts({
+  positive = "",
+  negative = "",
+  rating = "safe",
+  pinnedStyleTags = [],
+  characterCount = 1,
+  activeCheckpoint = "",
+  stripPatterns = SCORE_STRIP_CKPTS,
+  baseNegative = undefined,
+  supportsNegative = true,
+} = {}) {
+  const styles = Array.isArray(pinnedStyleTags)
+    ? pinnedStyleTags.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  const hasCustomStyle = styles.length > 0;
+  const normRating = normalizeRating(rating);
+  const lowerCkpt = String(activeCheckpoint || "").toLowerCase();
+  const patterns = Array.isArray(stripPatterns) ? stripPatterns : SCORE_STRIP_CKPTS;
+  const shouldStripScore =
+    patterns.length > 0 &&
+    patterns.some((k) => lowerCkpt.includes(String(k).toLowerCase()));
+
+  const pinnedExactSet = new Set(styles.map((s) => s.toLowerCase()));
+  const pinnedAtomSet = new Set(
+    styles.flatMap((s) => splitTopLevelTags(s).map((t) => t.toLowerCase())),
+  );
+
+  const strippedScoreTags = [];
+  const strippedStyleConflicts = [];
+
+  // 1. POSITIVE — process paragraph 0 only; preserve \n\n and Block 4 prose verbatim
+  const rawPos = String(positive || "").trim();
+  const paragraphs = rawPos ? rawPos.split(/\r?\n\s*\r?\n/) : [""];
+  const tagBlock = paragraphs[0] || "";
+  const restParagraphs = paragraphs.slice(1);
+
+  const keptPosTags = splitTopLevelTags(tagBlock).filter((tag) => {
+    const trimmed = tag.trim();
+    if (!trimmed) return false;
+    if (shouldStripScore && /^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(trimmed)) {
+      strippedScoreTags.push(trimmed);
+      return false;
+    }
+    const lower = trimmed.toLowerCase();
+    const plain = normalizePlainTag(trimmed);
+    if (
+      plain === "masterpiece" ||
+      plain === "best quality" ||
+      VALID_RATINGS.has(plain)
+    ) {
+      return false;
+    }
+    if (hasCustomStyle) {
+      if (pinnedExactSet.has(lower) || pinnedAtomSet.has(lower)) {
+        return false;
+      }
+      if (/@[a-zA-Z0-9_.-]+/.test(trimmed)) {
+        strippedStyleConflicts.push(trimmed);
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const prefix = hasCustomStyle
+    ? [...styles, "best quality", normRating]
+    : ["masterpiece", "best quality", normRating];
+  const mergedFirst = [...prefix, ...keptPosTags].join(", ");
+  const finalPositive = [mergedFirst, ...restParagraphs]
+    .filter((p) => p !== "")
+    .join("\n\n");
+
+  // 2. NEGATIVE — unified base + deduplicated scene-specific tags
+  let finalNegative = "";
+  if (supportsNegative !== false) {
+    const resolvedBase =
+      baseNegative !== undefined
+        ? String(baseNegative || "")
+        : getSettings().default_negative_prompt || DEFAULT_NEGATIVE_PROMPT;
+    const baseTags = splitTopLevelTags(resolvedBase);
+    const llmTags = splitTopLevelTags(String(negative || "")).filter((t) => {
+      const c = t.trim().toLowerCase().replace(/\.+$/, "").trim();
+      return c !== "" && !NEGATIVE_PLACEHOLDERS.has(c);
+    });
+
+    const seenLower = new Set();
+    const seenPlain = new Set();
+    const mergedNeg = [];
+
+    for (const rawTag of [...baseTags, ...llmTags]) {
+      const tag = rawTag.trim();
+      if (!tag) continue;
+      const lower = tag.toLowerCase();
+      const plain = normalizePlainTag(tag);
+      if (hasCustomStyle && plain === "artist name") {
+        continue;
+      }
+      if (shouldStripScore && /^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(tag)) {
+        strippedScoreTags.push(tag);
+        continue;
+      }
+      if (seenLower.has(lower) || seenPlain.has(plain)) {
+        continue;
+      }
+      seenLower.add(lower);
+      seenPlain.add(plain);
+      mergedNeg.push(tag);
+    }
+
+    if (Number(characterCount) >= 2 && !seenPlain.has("merged bodies")) {
+      mergedNeg.push("merged bodies");
+    }
+    finalNegative = mergedNeg.join(", ");
+  }
+
+  return {
+    positive: finalPositive,
+    negative: finalNegative,
+    stripped_score_tags: strippedScoreTags,
+    stripped_style_conflicts: strippedStyleConflicts,
+  };
+}
+
 export function buildWorkerMessages(routedScene) {
   const settings = getSettings();
   const guideText = String(getGuideText(routedScene.guide_key) || "").trim();
@@ -663,38 +882,54 @@ export function buildWorkerMessages(routedScene) {
   }
 
   const wf = getWorkflowById(routedScene.workflow_type);
+  const isAnima = isAnimaWorkflow(wf, routedScene.workflow_type);
   const omitNegative =
     wf?.capabilities?.supports_negative_prompt === false ||
     wf?.prompt?.format === "natural_language";
   const hasCustomStyle =
+    isAnima &&
     Array.isArray(routedScene.pinned_style_tags) &&
     routedScene.pinned_style_tags.length > 0;
 
-  const customStyleRules = hasCustomStyle
-    ? [
-        "CUSTOM STYLE RULE:",
-        "- The host system will inject the user's exact weighted style tags verbatim AFTER your response.",
-        "- Do NOT include `masterpiece` or any `@artist` style tags in POSITIVE.",
-      ]
-    : [];
+  const extraSections = [];
+  if (isAnima) {
+    const activeCkpt = settings.active_checkpoint;
+    extraSections.push(`ACTIVE_CHECKPOINT: ${activeCkpt}`);
+    const guidance = ANIMA_CHECKPOINT_GUIDANCE[activeCkpt];
+    if (guidance) {
+      extraSections.push(`CHECKPOINT_GUIDANCE: ${guidance}`);
+    }
+    if (hasCustomStyle) {
+      extraSections.push(
+        "STYLE LOCK: User style tags are prepended automatically after your response. Do NOT write masterpiece or any @artist tags.",
+      );
+    }
+  }
 
   const formatLines = omitNegative
     ? [
-        "OUTPUT FORMAT (strict, no extra commentary):",
+        "OUTPUT FORMAT (strict plain text, no markdown code fences, no extra commentary):",
         "POSITIVE: <final positive prompt>",
       ]
-    : [
-        "OUTPUT FORMAT (strict, no extra commentary):",
-        "POSITIVE: <final positive prompt>",
-        "NEGATIVE: <final negative prompt>",
-      ];
+    : isAnima
+      ? [
+          "OUTPUT FORMAT (strict plain text, no markdown code fences, no extra commentary):",
+          "POSITIVE: <Block 2 & 3 tags — omit Block 1 quality/rating prefix (assembled automatically)>",
+          "<blank line>",
+          "<Block 4 prose>",
+          "NEGATIVE: <0-3 scene-specific negative tags only (e.g. cropped feet), or leave blank — base negative is assembled automatically>",
+        ]
+      : [
+          "OUTPUT FORMAT (strict plain text, no markdown code fences, no extra commentary):",
+          "POSITIVE: <final positive prompt>",
+          "NEGATIVE: <final negative prompt>",
+        ];
 
   const systemPrompt = [
     guideText,
     "",
     "---",
-    `ACTIVE_CHECKPOINT: ${settings.active_checkpoint}`,
-    ...customStyleRules,
+    ...extraSections,
     ...formatLines,
   ].join("\n");
 
@@ -710,6 +945,8 @@ export function buildWorkerMessages(routedScene) {
 export async function runWorkerForScene(routedScene, signal) {
   const settings = getSettings();
   const profileId = settings.worker_profile_id;
+  const wf = getWorkflowById(routedScene.workflow_type);
+  const isAnima = isAnimaWorkflow(wf, routedScene.workflow_type);
   const messages = buildWorkerMessages(routedScene);
   const raw = await callProfileLLM(profileId, messages, signal);
   const parsed = parseWorkerOutput(
@@ -722,15 +959,47 @@ export async function runWorkerForScene(routedScene, signal) {
       `Worker lỗi định dạng đầu ra (Scene ${routedScene.scene_index}): ${parsed.error}`,
     );
   }
-  const styled = applyPinnedStyleTags(
-    parsed.positive,
-    routedScene.pinned_style_tags,
+  if (!isAnima) {
+    return {
+      ...parsed,
+      stripped_style_conflicts: [],
+      injected_style_tags: [],
+      raw,
+    };
+  }
+  const assembled = assembleAnimaPrompts({
+    positive: parsed.positive,
+    negative: parsed.raw_negative ?? "",
+    rating: routedScene.rating ?? routedScene.worker_payload?.rating ?? "safe",
+    pinnedStyleTags: routedScene.pinned_style_tags,
+    characterCount:
+      routedScene.character_count ??
+      routedScene.worker_payload?.characters?.length ??
+      1,
+    activeCheckpoint: settings.active_checkpoint,
+    stripPatterns: Array.isArray(wf?.prompt?.strip_score_on)
+      ? wf.prompt.strip_score_on
+      : SCORE_STRIP_CKPTS,
+    supportsNegative: wf?.capabilities?.supports_negative_prompt !== false,
+  });
+  const tagCount = countPromptTags(assembled.positive);
+  const overLimit =
+    parsed.tag_limit !== null ? tagCount > parsed.tag_limit : false;
+  const strippedScoreTags = Array.from(
+    new Set([
+      ...(parsed.stripped_score_tags || []),
+      ...(assembled.stripped_score_tags || []),
+    ]),
   );
   return {
     ...parsed,
-    positive: styled.text,
-    stripped_style_conflicts: styled.removed,
+    positive: assembled.positive,
+    negative: assembled.negative,
+    stripped_score_tags: strippedScoreTags,
+    stripped_style_conflicts: assembled.stripped_style_conflicts,
     injected_style_tags: routedScene.pinned_style_tags || [],
+    tag_count: tagCount,
+    over_limit: overLimit,
     raw,
   };
 }

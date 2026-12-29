@@ -265,7 +265,9 @@ function buildRerunRouted(sc, allRefs, fallbackSnippet) {
 
   if (!supportsRefs) {
     baseRaw.use_ref_recommended = false;
-    const routed = routeScene(baseRaw, registry);
+    const routed = routeScene(baseRaw, registry, {
+      workflowIdOverride: sc.workflow_type,
+    });
     routed.scene_index = sc.scene_index || 1;
     if (sc.workflow_type && routed.workflow_type !== sc.workflow_type) {
       routed.workflow_type = sc.workflow_type;
@@ -275,71 +277,88 @@ function buildRerunRouted(sc, allRefs, fallbackSnippet) {
   }
 
   const maxRefs = Number(wf?.capabilities?.max_refs) || 2;
-  const selectedFiles = [
-    sc.ref_1,
-    maxRefs >= 2 && (!wfSupportsSnapRef(wf) || sc.two_characters)
-      ? sc.ref_2
-      : "",
-  ].filter(Boolean);
+  const hasSnapRef = wfSupportsSnapRef(wf);
+  const allowRef2 =
+    maxRefs >= 2 && (!hasSnapRef || sc.two_characters || sc.mode === "Mix");
+  const selectedFiles = [sc.ref_1, allowRef2 ? sc.ref_2 : ""].filter(Boolean);
   if (selectedFiles.length === 0) {
     throw new Error(
       "Hãy chọn ít nhất 1 ảnh Ref trước khi Re-run (hoặc đổi sang workflow không cần ref).",
     );
   }
 
-  const existingByCharId = new Map(
-    (baseRaw.characters || [])
-      .filter((c) => c.character_id)
-      .map((c) => [c.character_id, c]),
-  );
-  const posHints = ["left", "right"];
-  const overriddenChars = [];
+  const isStyleMode = hasSnapRef && sc.mode === "Style";
+  const hasExistingChars =
+    Array.isArray(baseRaw.characters) && baseRaw.characters.length > 0;
 
-  selectedFiles.forEach((fn, idx) => {
-    const refMeta = allRefs.find((r) => r.filename === fn);
-    if (!refMeta) return;
-    const prev = existingByCharId.get(refMeta.char_id);
-    overriddenChars.push({
-      character_id: refMeta.char_id,
-      display_name: prev?.display_name || refMeta.char_name,
-      position_hint:
-        selectedFiles.length === 2
-          ? posHints[idx]
-          : prev?.position_hint || "center",
-      current_outfit_description: prev?.current_outfit_description || "",
-      matched_ref_id: refMeta.ref_id,
-      outfit_matches_ref:
-        Number(sc.fidelity) >= 0.8
-          ? prev
-            ? Boolean(prev.outfit_matches_ref)
-            : true
-          : false,
-    });
-  });
-
-  if (sc.two_characters && selectedFiles.length === 1) {
-    const usedIds = new Set(overriddenChars.map((c) => c.character_id));
-    const extra = (baseRaw.characters || []).find(
-      (c) => !c.character_id || !usedIds.has(c.character_id),
+  if (!(isStyleMode && hasExistingChars)) {
+    const existingByCharId = new Map(
+      (baseRaw.characters || [])
+        .filter((c) => c.character_id)
+        .map((c) => [c.character_id, c]),
     );
-    if (extra) {
+    const posHints = ["left", "right"];
+    const overriddenChars = [];
+
+    selectedFiles.forEach((fn, idx) => {
+      const refMeta = allRefs.find((r) => r.filename === fn);
+      if (!refMeta) return;
+      const prev = existingByCharId.get(refMeta.char_id);
       overriddenChars.push({
-        ...extra,
-        matched_ref_id: null,
-        outfit_matches_ref: false,
+        character_id: refMeta.char_id,
+        display_name: prev?.display_name || refMeta.char_name,
+        position_hint:
+          selectedFiles.length === 2
+            ? posHints[idx]
+            : prev?.position_hint || "center",
+        current_outfit_description: prev?.current_outfit_description || "",
+        matched_ref_id: refMeta.ref_id,
+        outfit_matches_ref:
+          Number(sc.fidelity) >= 0.8
+            ? prev
+              ? Boolean(prev.outfit_matches_ref)
+              : true
+            : false,
       });
+    });
+
+    if (
+      !isStyleMode &&
+      selectedFiles.length === 1 &&
+      (baseRaw.characters || []).length >= 2
+    ) {
+      const usedIds = new Set(overriddenChars.map((c) => c.character_id));
+      const extras = (baseRaw.characters || []).filter(
+        (c) => !c.character_id || !usedIds.has(c.character_id),
+      );
+      for (const extra of extras) {
+        overriddenChars.push({
+          ...extra,
+          matched_ref_id: null,
+          outfit_matches_ref: false,
+        });
+      }
     }
+
+    baseRaw.characters = overriddenChars;
   }
 
   baseRaw.use_ref_recommended = true;
-  baseRaw.characters = overriddenChars;
-  const routed = routeScene(baseRaw, registry, { modeOverride: sc.mode });
+  const routed = routeScene(baseRaw, registry, {
+    modeOverride: sc.mode,
+    workflowIdOverride: sc.workflow_type,
+    forceRefRoute: true,
+  });
   routed.scene_index = sc.scene_index || 1;
-  routed.snapref_params = {
-    mode: sc.mode,
-    two_characters: Boolean(sc.two_characters),
-    fidelity: Number(sc.fidelity),
-  };
+  const adapterTwoChars =
+    selectedFiles.length >= 2 && sc.mode !== "Mix" && sc.mode !== "Style";
+  routed.snapref_params = hasSnapRef
+    ? {
+        mode: sc.mode,
+        two_characters: adapterTwoChars,
+        fidelity: Number(sc.fidelity),
+      }
+    : null;
   routed.refs = selectedFiles;
   return routed;
 }
@@ -759,24 +778,25 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     const hasRefs = Boolean(wf?.capabilities?.supports_refs);
     const hasSnapRef = wfSupportsSnapRef(wf);
     const hasInit = Boolean(wf?.capabilities?.supports_init_image);
+    const isAnimaFamily = !wf?.model_family || wf.model_family === "anima";
     const maxRefs = Number(wf?.capabilities?.max_refs) || (hasRefs ? 2 : 0);
+    const snapMode =
+      scene.mode || scene.extra_params?.mode || "Character & Style";
+    const allowRef2 =
+      maxRefs >= 2 && (!hasSnapRef || scene.two_characters || snapMode === "Mix");
     const refs = hasRefs
-      ? [
-          scene.ref_1,
-          maxRefs >= 2 && (!hasSnapRef || scene.two_characters)
-            ? scene.ref_2
-            : "",
-        ]
+      ? [scene.ref_1, allowRef2 ? scene.ref_2 : ""]
           .filter(Boolean)
           .slice(0, maxRefs)
       : [];
     const snaprefParams = hasSnapRef
       ? {
-          mode:
-            scene.mode || scene.extra_params?.mode || "Character & Style",
-          two_characters: Boolean(
-            scene.two_characters ?? scene.extra_params?.two_characters,
-          ),
+          mode: snapMode,
+          two_characters:
+            Boolean(scene.two_characters ?? scene.extra_params?.two_characters) &&
+            refs.length >= 2 &&
+            snapMode !== "Mix" &&
+            snapMode !== "Style",
           fidelity: Number(
             scene.fidelity ?? scene.extra_params?.fidelity ?? 0.9,
           ),
@@ -794,7 +814,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       mes_id: mesId,
       scene_index: sceneIndexOverride ?? scene.scene_index ?? 1,
       workflow_type: scene.workflow_type,
-      checkpoint_name: getSettings().active_checkpoint,
+      checkpoint_name: isAnimaFamily ? getSettings().active_checkpoint : undefined,
       seed: Number.isFinite(Number(scene.seed)) ? Number(scene.seed) : -1,
       width: Number(scene.width) || Number(wf?.defaults?.width) || 512,
       height: Number(scene.height) || Number(wf?.defaults?.height) || 320,
@@ -1097,6 +1117,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     if (supportsRefs || supportsSnapRef) {
       const boxChildren = [];
 
+      let syncRef2State = () => {};
       if (supportsSnapRef) {
         const modeSelect = el(
           "select",
@@ -1108,6 +1129,8 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         modeSelect.addEventListener("change", () => {
           sc.mode = modeSelect.value;
           sc.extra_params.mode = sc.mode;
+          syncRef2State();
+          markDirty();
         });
 
         const fidId = nextFieldId("anima-fid");
@@ -1174,13 +1197,20 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
             "select",
             {
               className: "text_pole",
-              disabled: supportsSnapRef ? !sc.two_characters : false,
             },
             makeRefOptions(sc.ref_2),
           );
           ref2Select.addEventListener("change", () => {
             sc.ref_2 = ref2Select.value;
           });
+
+          syncRef2State = () => {
+            if (!ref2Select) return;
+            ref2Select.disabled = supportsSnapRef
+              ? !(sc.two_characters || sc.mode === "Mix")
+              : false;
+          };
+          syncRef2State();
 
           if (supportsSnapRef) {
             const twoCharChk = el("input", {
@@ -1189,11 +1219,12 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
               onChange: () => {
                 sc.two_characters = twoCharChk.checked;
                 sc.extra_params.two_characters = sc.two_characters;
-                ref2Select.disabled = !sc.two_characters;
+                syncRef2State();
+                markDirty();
               },
             });
             boxChildren.push(
-              makeCheckboxRow("Two characters (gửi 2 ảnh ref)", twoCharChk),
+              makeCheckboxRow("Two characters (2 ảnh ref nhân vật)", twoCharChk),
             );
           }
         }
