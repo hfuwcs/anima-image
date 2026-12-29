@@ -1718,12 +1718,12 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     // Group 1 Enhancer / Detailer LoRAs (Anima family only)
     if (isAnimaFamily && wf?.prompt?.format !== "natural_language") {
       const g1 = computeSceneGroup1Loras(sc, wf);
-      const is40b = g1.blocked_40_block || is40BlockAnimaCheckpoint(getSettings().active_checkpoint);
+      const is40b = Boolean(g1.is_40_block) || is40BlockAnimaCheckpoint(getSettings().active_checkpoint);
       const activeCount = g1.active_keys.length;
       const loraBadge = el("span", {
-        className: `anima-accordion-badge${is40b ? " is-err" : activeCount > 0 ? " is-ok" : ""}`,
+        className: `anima-accordion-badge${is40b && activeCount > 0 ? " is-err" : activeCount > 0 ? " is-ok" : ""}`,
         text: is40b
-          ? "40-block OFF"
+          ? `40-block · ${activeCount} bật`
           : sc.group1_lora_manual
             ? `${activeCount} bật · Thủ công`
             : `${activeCount} bật · Auto`,
@@ -1787,10 +1787,9 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       presetBar.appendChild(
         el("button", {
           type: "button",
-          className: `anima-chip${!sc.group1_lora_manual && !is40b ? " is-active" : ""}`,
+          className: `anima-chip${!sc.group1_lora_manual ? " is-active" : ""}`,
           text: "Auto",
           title: "Tự động cân chỉnh theo Checkpoint / Mode / Rating",
-          disabled: is40b,
           onClick: () => {
             sc.group1_lora_manual = false;
             sc.group1_loras = null;
@@ -1805,10 +1804,9 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       presetBar.appendChild(
         el("button", {
           type: "button",
-          className: `anima-chip${allOffManual && !is40b ? " is-active" : ""}`,
+          className: `anima-chip${allOffManual ? " is-active" : ""}`,
           text: "Off",
           title: "Tắt toàn bộ Group 1 LoRAs cho cảnh này",
-          disabled: is40b,
           onClick: () => {
             const next = {};
             for (const spec of GROUP1_LORAS) {
@@ -1831,10 +1829,9 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         presetBar.appendChild(
           el("button", {
             type: "button",
-            className: `anima-chip${isActive && !is40b ? " is-active" : ""}`,
+            className: `anima-chip${isActive ? " is-active" : ""}`,
             text: preset.name,
             title: summary || preset.name,
-            disabled: is40b,
             onClick: () => {
               const next = {};
               for (const spec of GROUP1_LORAS) {
@@ -1865,8 +1862,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         };
         const chk = el("input", {
           type: "checkbox",
-          checked: Boolean(state.on) && !is40b,
-          disabled: is40b,
+          checked: Boolean(state.on),
         });
         const strInput = el("input", {
           type: "number",
@@ -1875,7 +1871,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           max: String(spec.max),
           step: String(spec.step),
           value: String(state.strength),
-          disabled: is40b || !state.on,
+          disabled: !state.on,
         });
 
         const applyManual = () => {
@@ -1891,7 +1887,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
             strength: clamped,
           };
           strInput.value = String(clamped);
-          strInput.disabled = is40b || !chk.checked;
+          strInput.disabled = !chk.checked;
           if (spec.key === "masterpiece_v51") {
             syncBlock1IfNeeded(sc.group1_loras);
           }
@@ -1918,7 +1914,6 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         type: "button",
         className: "anima-mini-btn",
         text: "+ Lưu preset",
-        disabled: is40b,
         onClick: async () => {
           const rawName = await showPromptDialog({
             title: "Lưu Preset Group 1 LoRAs",
@@ -1986,7 +1981,6 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         type: "button",
         className: "anima-mini-btn",
         text: "Tự động cân chỉnh",
-        disabled: is40b,
         hidden: !sc.group1_lora_manual,
         onClick: () => {
           sc.group1_lora_manual = false;

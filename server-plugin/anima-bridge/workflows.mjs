@@ -750,22 +750,8 @@ export function applyNodeMap(
         ? params.group1_loras
         : null;
 
-    if (block40) {
-      let forcedOffCount = 0;
-      for (const [k, val] of Object.entries(loraInputs)) {
-        if (!/^lora_\d+$/i.test(k) || !val || typeof val !== "object") continue;
-        if (val.on) forcedOffCount++;
-        loraInputs[k] = { ...val, on: false };
-      }
-      if (
-        forcedOffCount > 0 ||
-        (desired && Object.values(desired).some((d) => d?.on))
-      ) {
-        console.warn(
-          `[anima-bridge] 40-block checkpoint "${effectiveCkpt}" detected: forced all 28-block Group 1 LoRA slots OFF on node ${loraNodeId}.`,
-        );
-      }
-    } else if (desired) {
+    if (desired) {
+      let enabledOn40Block = 0;
       for (const [k, val] of Object.entries(loraInputs)) {
         if (!/^lora_\d+$/i.test(k) || !val || typeof val !== "object") continue;
         const canonKey = matchGroup1LoraKey(val.lora);
@@ -777,11 +763,22 @@ export function applyNodeMap(
           cfg.strength,
           Number.isFinite(Number(val.strength)) ? Number(val.strength) : 0.4,
         );
+        if (block40 && nextOn) enabledOn40Block++;
         loraInputs[k] = {
           ...val,
           on: nextOn,
           strength: nextStrength,
         };
+      }
+      if (block40 && enabledOn40Block > 0) {
+        console.warn(
+          `[anima-bridge] 40-block checkpoint "${effectiveCkpt}": applying ${enabledOn40Block} manually enabled LoRA slot(s) on node ${loraNodeId}.`,
+        );
+      }
+    } else if (block40) {
+      for (const [k, val] of Object.entries(loraInputs)) {
+        if (!/^lora_\d+$/i.test(k) || !val || typeof val !== "object") continue;
+        loraInputs[k] = { ...val, on: false };
       }
     }
   }

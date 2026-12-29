@@ -65,20 +65,10 @@ export function resolveGroup1Loras({
     };
   }
 
-  if (is40BlockAnimaCheckpoint(effectiveCkpt)) {
-    return {
-      loras,
-      blocked_40_block: true,
-      warning:
-        "Anima-2.9B (40-block) không tương thích trực tiếp với Group 1 LoRA (28-block) — đã tự động tắt toàn bộ.",
-      stack_warning: "",
-      active_keys: [],
-      active_triggers: [],
-      detailer_active: false,
-      lighting_active: false,
-      effective_mode: "blocked",
-    };
-  }
+  const is40Block = is40BlockAnimaCheckpoint(effectiveCkpt);
+  const block40Warning = is40Block
+    ? "Anima-2.9B (40-block): Auto tắt mặc định LoRA 28-block. Bạn vẫn có thể bật tay / chọn preset để test hoặc dùng với bản đã remap 40-block."
+    : "";
 
   const effectiveMode = mode || getSettings().group1_lora_mode || "auto";
   const normRating = normalizeRating(rating);
@@ -89,13 +79,13 @@ export function resolveGroup1Loras({
   const ckptLower = String(effectiveCkpt).toLowerCase();
   const isAesthetic = isAestheticAnimaCheckpoint(ckptLower);
   const isYume = ckptLower.includes("animayume");
-  const isBase = !isAesthetic && !isYume;
+  const isBase = !isAesthetic && !isYume && !is40Block;
   const snapMode = String(snaprefMode || "Character & Style");
   const snapActive =
     Boolean(isSnapRef) || workflowType === "anima_snapref_v3";
   const snapIdentityLocked = snapActive && snapMode !== "Style";
 
-  if (effectiveMode === "auto") {
+  if (effectiveMode === "auto" && !is40Block) {
     // 1. Highres / Aesthetic Boost v1.0
     if (snapActive) {
       loras.highres_boost = {
@@ -208,8 +198,9 @@ export function resolveGroup1Loras({
 
   return {
     loras,
+    is_40_block: is40Block,
     blocked_40_block: false,
-    warning: "",
+    warning: block40Warning,
     stack_warning: warnings.join(" · "),
     active_keys: activeKeys,
     active_triggers: activeTriggers,
@@ -1043,11 +1034,8 @@ export function assembleAnimaPrompts({
   const hasCustomStyle = styles.length > 0;
   const normRating = normalizeRating(rating);
   const lowerCkpt = String(activeCheckpoint || "").toLowerCase();
-  const is40Block = is40BlockAnimaCheckpoint(lowerCkpt);
   const isAestheticCkpt = isAestheticAnimaCheckpoint(lowerCkpt);
-  const masterpieceLoraOn = Boolean(
-    !is40Block && group1Loras?.masterpiece_v51?.on,
-  );
+  const masterpieceLoraOn = Boolean(group1Loras?.masterpiece_v51?.on);
   const patterns = Array.isArray(stripPatterns) ? stripPatterns : SCORE_STRIP_CKPTS;
   const shouldStripScore =
     patterns.length > 0 &&
@@ -1201,7 +1189,7 @@ export function buildWorkerMessages(routedScene) {
       );
     }
     const g1 = routedScene.group1_loras || null;
-    if (g1 && !is40BlockAnimaCheckpoint(activeCkpt)) {
+    if (g1) {
       if (g1.rendering_detailer?.on || g1.context_detailer?.on) {
         extraSections.push(
           "LORA_GUIDANCE: Detailer LoRA is active — stay toward the leaner half of the tag budget (<=36 T2I / <=32 SnapRef) and avoid redundant micro-texture clutter tags.",
