@@ -68,6 +68,10 @@ export function getSettings() {
   ) {
     s.default_snapref_mode = "Character & Style";
   }
+  if (typeof s.avoid_draw_protagonist !== "boolean")
+    s.avoid_draw_protagonist = true;
+  if (typeof s.exclude_character_names !== "string")
+    s.exclude_character_names = "";
   if (!Array.isArray(s.characters)) s.characters = [];
   if (typeof s.orchestrator_profile_id !== "string")
     s.orchestrator_profile_id = "";

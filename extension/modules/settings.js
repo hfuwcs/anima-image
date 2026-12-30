@@ -1963,6 +1963,26 @@ export async function mountSettingsPanel() {
     },
   });
 
+  const avoidProtagCb = el("input", {
+    type: "checkbox",
+    checked: settings.avoid_draw_protagonist !== false,
+    onChange: () => {
+      settings.avoid_draw_protagonist = avoidProtagCb.checked;
+      saveSettings();
+    },
+  });
+
+  const excludeNamesInput = el("input", {
+    type: "text",
+    className: "text_pole",
+    placeholder: "vd: Phúc (cách nhau dấu phẩy)",
+    value: settings.exclude_character_names || "",
+    onChange: () => {
+      settings.exclude_character_names = excludeNamesInput.value.trim();
+      saveSettings();
+    },
+  });
+
   const orchNoteInput = el("textarea", {
     className: "text_pole",
     rows: "2",
@@ -2299,6 +2319,8 @@ export async function mountSettingsPanel() {
               settings.default_snapref_mode === "Character"
                 ? "Character"
                 : "Character & Style",
+            avoid_draw_protagonist: settings.avoid_draw_protagonist !== false,
+            exclude_character_names: settings.exclude_character_names || "",
           },
           default_negative_prompt: settings.default_negative_prompt || "",
           default_artist_style: settings.default_artist_style || "",
@@ -2497,6 +2519,14 @@ export async function mountSettingsPanel() {
             settings.default_snapref_mode = ux.default_snapref_mode;
             defaultSnapRefModeSelect.value = ux.default_snapref_mode;
           }
+          if (typeof ux.avoid_draw_protagonist === "boolean") {
+            settings.avoid_draw_protagonist = ux.avoid_draw_protagonist;
+            avoidProtagCb.checked = ux.avoid_draw_protagonist;
+          }
+          if (typeof ux.exclude_character_names === "string") {
+            settings.exclude_character_names = ux.exclude_character_names;
+            excludeNamesInput.value = ux.exclude_character_names;
+          }
           renderLoraPresetsSettings();
         }
         if (typeof data.default_negative_prompt === "string") {
@@ -2644,6 +2674,11 @@ export async function mountSettingsPanel() {
     makeField("Orchestrator Profile (Tầng 1)", orchSelect),
     makeField("Worker Profile (Tầng 3)", workerSelect),
     makeField("Context Window (số tin liền trước)", ctxWindowInput),
+    makeCheckboxRow(
+      "Tránh vẽ nhân vật Persona đang chat (nếu bắt buộc sẽ để faceless + đồ hợp bối cảnh)",
+      avoidProtagCb,
+    ),
+    makeField("Tên nhân vật tránh vẽ thêm (cách nhau dấu phẩy)", excludeNamesInput),
     makeField("Lời nhắc mặc định cho Điều phối (OOC)", orchNoteInput),
     el("div", {
       className: "anima-muted",

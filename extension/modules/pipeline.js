@@ -889,6 +889,38 @@ export async function callProfileLLM(
   return text;
 }
 
+function getExcludedCharacterNames(settings, ctx) {
+  const names = [];
+  const seen = new Set();
+  const addName = (raw) => {
+    const clean = String(raw || "").trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    names.push(clean);
+  };
+
+  if (settings.avoid_draw_protagonist !== false) {
+    const persona = String(ctx?.name1 || "").trim();
+    if (persona) {
+      const pLower = persona.toLowerCase();
+      const matchesRegistry = (settings.characters || []).some((ch) => {
+        if (String(ch?.name || "").trim().toLowerCase() === pLower) return true;
+        return Array.isArray(ch?.aliases)
+          ? ch.aliases.some((a) => String(a || "").trim().toLowerCase() === pLower)
+          : false;
+      });
+      if (!matchesRegistry) addName(persona);
+    }
+  }
+
+  for (const part of String(settings.exclude_character_names || "").split(",")) {
+    addName(part);
+  }
+  return names;
+}
+
 export function buildOrchestratorMessages(mesId, options = {}) {
   const ctx = getCtx();
   const settings = getSettings();
@@ -926,6 +958,8 @@ export function buildOrchestratorMessages(mesId, options = {}) {
     };
   });
 
+  const excludedNames = getExcludedCharacterNames(settings, ctx);
+
   const systemPrompt = [
     "You are a visual scene director for anime illustration generation.",
     "Analyze ONLY the target message (using recent messages solely for context and outfit changes).",
@@ -937,9 +971,16 @@ export function buildOrchestratorMessages(mesId, options = {}) {
     "5. Set outfit_matches_ref=true ONLY if current_outfit_description matches that ref's wearing_note; otherwise false.",
     '6. Use position_hint ("left"|"center"|"right"|"background") so 2-character scenes have clear left/right staging.',
     "7. Output STRICT JSON ONLY matching the schema below (no prose outside JSON).",
+    ...(excludedNames.length > 0
+      ? [
+          `8. EXCLUDED / OFF-SCREEN CHARACTERS (${excludedNames.map((n) => `"${n}"`).join(", ")}):`,
+          "   - DEFAULT: Do NOT include these character(s) in `characters`, and do NOT mention them by name in `action_and_pose`, `environment_3_layers`, or `camera_framing`. Reframe as a solo/other-character shot, `looking at viewer`, or off-screen first-person POV.",
+          "   - EXCEPTION (ONLY when strictly unavoidable for physical contact that would break the scene if omitted — e.g., gripping a sleeve, leg brushing a shin, embracing, holding hands): include them with minimal presence (`character_id: null`, `matched_ref_id: null`, `outfit_matches_ref: false`), explicitly mark `current_outfit_description` as `faceless` (head out of frame / seen from behind / cropped torso-arm-leg only, NO face, hair, or eye details) wearing plain context-appropriate clothing matching the scene's exact setting, era, and role. Keep `camera_framing` firmly focused on the other character(s).",
+        ]
+      : []),
     ...(directorNote
       ? [
-          "8. user_director_note contains an OOC / visual instruction from the user meant ONLY for you as Scene Director. Prioritize and faithfully reflect every detail it requests (props, colors, outfits, poses, framing, character focus) inside the appropriate schema fields (action_and_pose, current_outfit_description, environment_3_layers, lighting_and_mood, camera_framing), while still outputting STRICT JSON ONLY.",
+          `${excludedNames.length > 0 ? 9 : 8}. user_director_note contains an OOC / visual instruction from the user meant ONLY for you as Scene Director. Prioritize and faithfully reflect every detail it requests (props, colors, outfits, poses, framing, character focus) inside the appropriate schema fields (action_and_pose, current_outfit_description, environment_3_layers, lighting_and_mood, camera_framing), while still outputting STRICT JSON ONLY.`,
         ]
       : []),
     "Schema:",
@@ -977,6 +1018,7 @@ export function buildOrchestratorMessages(mesId, options = {}) {
     : targetMsg.name || "Character";
   const userPayload = {
     character_index: characterIndex,
+    ...(excludedNames.length > 0 ? { excluded_characters: excludedNames } : {}),
     recent_context: recent,
     target_message: `[${targetSpeaker}]: ${String(targetMsg.mes || "").trim()}`,
     ...(directorNote ? { user_director_note: directorNote } : {}),
@@ -1240,6 +1282,21 @@ export function buildWorkerMessages(routedScene) {
     const payloadChars = Array.isArray(routedScene.worker_payload?.characters)
       ? routedScene.worker_payload.characters
       : [];
+    const excludedSet = new Set(
+      getExcludedCharacterNames(settings, getCtx()).map((n) => n.toLowerCase()),
+    );
+    const hasFacelessChar = payloadChars.some(
+      (c) =>
+        /\bfaceless\b/i.test(String(c?.current_outfit_description || "")) ||
+        /\bfaceless\b/i.test(String(c?.identity_tags || "")) ||
+        /\bhead out of frame\b/i.test(String(c?.current_outfit_description || "")) ||
+        excludedSet.has(String(c?.display_name || "").trim().toLowerCase()),
+    );
+    if (hasFacelessChar) {
+      extraSections.push(
+        "FACELESS_RULE: Render any excluded/protagonist/faceless character strictly faceless (use tags like `faceless male`, `faceless`, `head out of frame`, or `pov`, cropped/from behind) with plain context-appropriate clothing matching the scene. Never invent their face, hair style/color, or eyes, and keep focal detail on the other character(s).",
+      );
+    }
     if (payloadChars.length >= 2) {
       extraSections.push(
         "MULTI_CHAR_LOCK: Do NOT use OC display_name values in POSITIVE or Block 4. Refer to each character by position_hint (left/center/right) plus their own visible hair/eyes/unique traits (for has_ref:false) or position only (for has_ref:true). Keep every identity_tags trait and outfit strictly attached to its owning character object — never swap traits or garments between characters.",
