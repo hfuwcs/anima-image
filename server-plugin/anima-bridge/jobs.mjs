@@ -261,6 +261,31 @@ export function createJobManager({
     return saved;
   }
 
+  async function checkComfyQueueState(cfg, target, promptId) {
+    try {
+      const qRes = await fetch(`${target}/queue`, {
+        method: "GET",
+        headers: buildHeaders(cfg),
+        redirect: "manual",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!qRes.ok) return null;
+      const qJson = await qRes.json().catch(() => null);
+      if (!qJson || typeof qJson !== "object") return null;
+      const pending = Array.isArray(qJson.queue_pending) ? qJson.queue_pending : [];
+      if (pending.some((item) => Array.isArray(item) && String(item[1]) === String(promptId))) {
+        return "pending";
+      }
+      const running = Array.isArray(qJson.queue_running) ? qJson.queue_running : [];
+      if (running.some((item) => Array.isArray(item) && String(item[1]) === String(promptId))) {
+        return "running";
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async function sendComfyCancel(cfg, target, promptId) {
     if (!promptId) return;
     try {
@@ -471,18 +496,22 @@ export function createJobManager({
         return;
       }
 
-      updateJob(job, { status: "running", progress: 25 });
-
-      const deadline = Date.now() + (Number(cfg.timeout_ms) || 180000);
+      const timeoutMs = Math.max(5000, Number(cfg.timeout_ms) || 180000);
       const pollMs = Math.max(200, Number(cfg.poll_interval_ms) || 500);
+      const queueCheckEveryMs = Math.max(1500, pollMs * 3);
       let entry = null;
+      let activeMs = 0;
+      let lastTickAt = Date.now();
+      let lastQueueCheckAt = 0;
+      let isPendingInComfy = false;
 
-      while (Date.now() < deadline) {
+      while (activeMs < timeoutMs) {
         if (cancelledIds.has(job.id)) {
           await sendComfyCancel(cfg, target, promptId);
           updateJob(job, { status: "cancelled", finished_at: new Date().toISOString() });
           return;
         }
+        const now = Date.now();
         const histRes = await fetch(
           `${target}/history/${encodeURIComponent(promptId)}`,
           {
@@ -512,13 +541,38 @@ export function createJobManager({
             break;
           }
         }
+
+        // Only count per-job timeout while this prompt is actually executing (not sitting in ComfyUI queue_pending)
+        if (now - lastQueueCheckAt >= queueCheckEveryMs) {
+          lastQueueCheckAt = now;
+          const qState = await checkComfyQueueState(cfg, target, promptId);
+          if (qState === "pending") {
+            isPendingInComfy = true;
+            if (job.status !== "submitted") {
+              updateJob(job, { status: "submitted", progress: 15 });
+            }
+          } else {
+            isPendingInComfy = false;
+            if (job.status !== "running") {
+              updateJob(job, { status: "running", progress: 25 });
+            }
+          }
+        }
+
+        const afterTick = Date.now();
+        if (!isPendingInComfy) {
+          activeMs += Math.max(0, afterTick - lastTickAt);
+        }
+        lastTickAt = afterTick;
+
+        if (activeMs >= timeoutMs) break;
         await sleep(pollMs);
       }
 
       if (!entry) {
-        const timeoutSec = Math.round((Number(cfg.timeout_ms) || 180000) / 1000);
+        const timeoutSec = Math.round(timeoutMs / 1000);
         const err = new Error(
-          `Timed out waiting for prompt_id ${promptId} (${timeoutSec}s) — ComfyUI có thể vẫn đang chạy.`,
+          `Timed out waiting for prompt_id ${promptId} (${timeoutSec}s active) — ComfyUI có thể vẫn đang chạy.`,
         );
         err.error_type = "TIMEOUT";
         throw err;
@@ -600,7 +654,7 @@ export function createJobManager({
     try {
       const cfg = loadConfig();
       const maxConcurrent = Math.min(
-        4,
+        20,
         Math.max(1, Number(cfg.max_concurrent_jobs) || 1),
       );
       while (runningCount < maxConcurrent) {

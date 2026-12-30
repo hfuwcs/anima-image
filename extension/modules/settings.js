@@ -238,7 +238,7 @@ export async function mountSettingsPanel() {
     type: "number",
     className: "text_pole",
     min: "1",
-    max: "4",
+    max: "20",
     value: "1",
   });
   const timeoutSecInput = el("input", {
@@ -329,7 +329,7 @@ export async function mountSettingsPanel() {
       statusEl.textContent = "Đang lưu...";
       try {
         const maxJobs = Math.min(
-          4,
+          20,
           Math.max(1, Number(maxConcurrentInput.value) || 1),
         );
         maxConcurrentInput.value = String(maxJobs);
@@ -2586,9 +2586,13 @@ export async function mountSettingsPanel() {
       makeField("CF-Access-Client-Id", cfIdInput),
       makeField("CF-Access-Client-Secret", cfSecretInput),
       el("div", { className: "anima-row-2" }, [
-        makeField("Max Concurrent Jobs (1–4)", maxConcurrentInput),
-        makeField("Timeout chờ ComfyUI (giây, 10–3600)", timeoutSecInput),
+        makeField("Max Concurrent Jobs (1–20)", maxConcurrentInput),
+        makeField("Timeout mỗi job đang chạy (giây, 10–3600)", timeoutSecInput),
       ]),
+      el("div", {
+        className: "anima-muted",
+        text: "Timeout chỉ đếm khi job thực sự đang chạy trên ComfyUI (không tính thời gian chờ trong queue_pending). Lưu ý: ComfyUI xử lý GPU tuần tự 1 job/lần dù gửi nhiều job song song.",
+      }),
       makeCheckboxRow(
         "Thông báo trình duyệt khi hoàn tất job (khi tab nền)",
         notifCheckbox,

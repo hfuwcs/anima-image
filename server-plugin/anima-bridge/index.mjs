@@ -148,7 +148,7 @@ function publicConfig(cfg) {
     poll_interval_ms: cfg.poll_interval_ms,
     timeout_ms: cfg.timeout_ms,
     max_concurrent_jobs: Math.min(
-      4,
+      20,
       Math.max(1, Number(cfg.max_concurrent_jobs) || 1),
     ),
     image_compression_enabled: cfg.image_compression_enabled !== false,
@@ -385,6 +385,31 @@ function collectOutputMetas(entry, profile, nodeMap) {
   return metas;
 }
 
+async function checkComfyQueueState(cfg, target, promptId) {
+  try {
+    const qRes = await fetch(`${target}/queue`, {
+      method: "GET",
+      headers: buildHeaders(cfg),
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!qRes.ok) return null;
+    const qJson = await qRes.json().catch(() => null);
+    if (!qJson || typeof qJson !== "object") return null;
+    const pending = Array.isArray(qJson.queue_pending) ? qJson.queue_pending : [];
+    if (pending.some((item) => Array.isArray(item) && String(item[1]) === String(promptId))) {
+      return "pending";
+    }
+    const running = Array.isArray(qJson.queue_running) ? qJson.queue_running : [];
+    if (running.some((item) => Array.isArray(item) && String(item[1]) === String(promptId))) {
+      return "running";
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function pollComfyHistory(
   cfg,
   target,
@@ -393,11 +418,19 @@ async function pollComfyHistory(
   nodeMap,
   isAborted,
 ) {
-  const deadline = Date.now() + cfg.timeout_ms;
-  while (Date.now() < deadline) {
+  const timeoutMs = Math.max(5000, Number(cfg.timeout_ms) || 180000);
+  const pollMs = Math.max(200, Number(cfg.poll_interval_ms) || 500);
+  const queueCheckEveryMs = Math.max(1500, pollMs * 3);
+  let activeMs = 0;
+  let lastTickAt = Date.now();
+  let lastQueueCheckAt = 0;
+  let isPendingInComfy = false;
+
+  while (activeMs < timeoutMs) {
     if (isAborted()) {
       return { aborted: true, metas: [] };
     }
+    const now = Date.now();
     const histRes = await fetch(
       `${target}/history/${encodeURIComponent(promptId)}`,
       {
@@ -432,14 +465,28 @@ async function pollComfyHistory(
       const metas = collectOutputMetas(entry, profile, nodeMap);
       if (metas.length > 0) return { aborted: false, metas };
     }
-    await sleep(cfg.poll_interval_ms);
+
+    if (now - lastQueueCheckAt >= queueCheckEveryMs) {
+      lastQueueCheckAt = now;
+      const qState = await checkComfyQueueState(cfg, target, promptId);
+      isPendingInComfy = qState === "pending";
+    }
+
+    const afterTick = Date.now();
+    if (!isPendingInComfy) {
+      activeMs += Math.max(0, afterTick - lastTickAt);
+    }
+    lastTickAt = afterTick;
+
+    if (activeMs >= timeoutMs) break;
+    await sleep(pollMs);
   }
-  const timeoutSec = Math.round((Number(cfg.timeout_ms) || 180000) / 1000);
+  const timeoutSec = Math.round(timeoutMs / 1000);
   return {
     error: {
       status: 504,
       error_type: "TIMEOUT",
-      error: `Timed out waiting for prompt_id ${promptId} (${timeoutSec}s) — ComfyUI có thể vẫn đang chạy.`,
+      error: `Timed out waiting for prompt_id ${promptId} (${timeoutSec}s active) — ComfyUI có thể vẫn đang chạy.`,
     },
   };
 }
@@ -630,7 +677,7 @@ export async function init(router) {
       }
       if (body.max_concurrent_jobs !== undefined) {
         next.max_concurrent_jobs = Math.min(
-          4,
+          20,
           Math.max(1, Number(body.max_concurrent_jobs) || DEFAULT_CONFIG.max_concurrent_jobs),
         );
       }
