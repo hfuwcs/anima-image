@@ -257,6 +257,18 @@ Mọi lời gọi LLM Tầng 1 và Tầng 3 đi qua `SillyTavern.getContext().Co
 | `global_hide_images` | `boolean` (`false`) | Ẩn toàn bộ ảnh nhúng trong khung chat. |
 | `enable_notifications` | `boolean` (`false`) | Bật thông báo trình duyệt khi job nền xong ở tab nền. |
 | `test_mode` | `boolean` (`true`) | Trạng thái 1-tap `Test (nhanh)` ↔ `Prod (đẹp)`. |
+| `confirm_run_ai` | `boolean` (`true`) | Hỏi xác nhận trước khi bấm `Run AI` khi đã có bản nháp đang sửa. |
+| `auto_expand_ooc` | `boolean` (`false`) | Luôn mở sẵn khung Lời nhắc Điều phối (OOC) trong Preview Modal. |
+| `auto_minimize_on_run_ai` | `boolean` (`false`) | Tự thu nhỏ Preview Modal khi bấm `Run AI`. |
+| `auto_enqueue_after_run_ai` | `boolean` (`false`) | Tự gửi các cảnh vào hàng đợi nền ngay khi `Run AI` hoàn tất. |
+| `show_quick_generate` | `boolean` (`true`) | Hiện nút Quick Generate (`⚡`) cạnh icon đũa phép trên mỗi tin nhắn AI. |
+| `auto_save_drafts` | `boolean` (`true`) | Tự lưu tạm bản nháp cảnh khi đóng Preview Modal. |
+| `confirm_delete_image` | `boolean` (`true`) | Hỏi xác nhận trước khi xóa ảnh khỏi tin nhắn và ổ cứng. |
+| `debug_mode` | `boolean` (`false`) | Lưu & hiển thị model LLM + raw response phục vụ debug. |
+| `group1_lora_mode` | `"auto" \| "off" \| "preset"` (`"auto"`) | Chế độ mặc định Group 1 Enhancer LoRAs (`preset` giữ nguyên trước/trong/sau `Run AI`). |
+| `default_group1_lora_preset_id` | `string` (`""`) | ID preset Group 1 LoRA mặc định khi `group1_lora_mode === "preset"`. |
+| `group1_lora_presets` | `LoraPreset[]` | Danh sách combo LoRA đã lưu (mặc định 4 combo: `combo_core_mp`, `combo_core_imp`, `combo_detail_duo`, `combo_full_light`). |
+| `orchestrator_note_presets` | `NotePreset[]` | Danh sách preset lời nhắc OOC chọn nhanh cho Orchestrator. |
 | `characters` | `CharacterRecord[]` | Danh bạ nhân vật (`id`, `name`, `st_avatar`, `aliases`, `identity_tags`, `character_definition`, `style_tags`, `refs[]`). |
 
 ### 7.2. Schema Item Lưu trong Tin nhắn (`message.extra.anima_image`)
@@ -357,7 +369,26 @@ Mọi lời gọi LLM Tầng 1 và Tầng 3 đi qua `SillyTavern.getContext().Co
 | Hạng mục | Trạng thái | Ghi chú cho Session sau |
 | :--- | :--- | :--- |
 | Kiến trúc v0.5.0 (Modular ES Modules, Multi-Workflow Engine, Background Queue, Physical PNG Delete, OOC Director Note, Pinned Style Tags, Mobile UI) | **Đã hoàn thành & merge vào `main`** | Đã qua kiểm thử tĩnh, unit test pipeline/OOC/audit và integration test 0-CU với Mock ComfyUI. |
-| Live Colab: `Anima T2I` | **Đạt** | Đã xác minh live (`v0.4.0-t2i-live`), cần test lại trên `v0.5.0` Background Queue + Pinned Style + OOC Note. |
+| Group 1 Enhancer LoRAs + Combo Presets + Default Preset + `debug_mode` + UX settings + Mobile Pill In-Place Fix + `auto_enqueue_after_run_ai` + **Quick Generate (`⚡`)** + **Backend Auto PNG Compression (giữ metadata)** | **Đã triển khai cục bộ** | Đã qua static check & unit test cục bộ; cần restart SillyTavern + hard refresh để test live. |
+| Live Colab: `Anima T2I` | **Đạt** | Đã xác minh live (`v0.4.0-t2i-live`), cần test lại trên `v0.5.0` Background Queue + Pinned Style + OOC Note + Power Lora Loader. |
 | Live Colab: `Anima SnapRef v3` (1 & 2 nhân vật, `Character` vs `Character & Style`, `outfit_swap_mode`) | **Chưa chốt live** | Cần xác minh `SnapRefSimple` mapping & multipart upload ref thực tế trên Colab. |
 | Live Colab: `MiniMax H3` (T2I 2-Pass, T2I Multi-Sampler 3 nhánh, Image Edit Multi-Sampler) | **Chưa chốt live** | Đã pass integration test với Mock ComfyUI + JSON thực tế; cần test live trên Colab. |
 | Benchmark ngoại tuyến LLM (10 tin nhắn mẫu) & Kiểm định DevTools Network (cách ly Main Chat API) | **Chưa chốt báo cáo** | Chạy kiểm tra định kỳ khi thay đổi schema Orchestrator/Worker. |
+
+---
+
+## 10. Phạm vi Mở rộng Chưa Thực hiện (Planned / Out-of-Scope Backlog)
+
+Các hạng mục dưới đây đã được ghi nhận làm backlog định hướng mở rộng và **chưa được triển khai** trong phiên bản hiện tại:
+
+| # | Hạng mục | Mô tả ngắn | Giá trị / Ghi chú kỹ thuật |
+| :--- | :--- | :--- | :--- |
+| 1 | **UI cấu hình nén ảnh trong Settings** | Thêm cụm tùy chọn trong *Model & Hiển thị* (bật/tắt nén, chọn `auto`/`png`/`webp`/`jpeg`, `quality`, tùy chọn xóa metadata) kèm nhãn backend đang dùng (`sharp` / `jimp` / `zlib-png`). | Backend đã có sẵn các khóa trong `credentials.json` & `/config/credentials`; mặc định hiện tại ưu tiên **giữ PNG metadata** (`format: "auto"`, `image_strip_metadata: false`). |
+| 2 | **Thumbnail riêng cho Gallery trên điện thoại** | Khi có `sharp`, sinh thêm bản thu nhỏ (~480px WebP, 20–40 KB) để lưới Gallery cuộn mượt trên mạng di động, trong khi Lightbox vẫn mở ảnh gốc. | Giảm băng thông & bộ nhớ trình duyệt khi cuộc trò chuyện có hàng trăm ảnh. |
+| 3 | **Nén hàng loạt ảnh cũ (One-click cleanup)** | Nút trong Settings quét `/user/images/anima_gen/`, nén lại các ảnh PNG cũ đã lưu trước đó (giữ nguyên metadata) và báo tổng MB tiết kiệm được. | Hỗ trợ thu hồi dung lượng ổ cứng cho dữ liệu lịch sử mà không cần render lại. |
+| 4 | **Thử lại tất cả job lỗi (Retry All Failed)** | Thêm nút trong Job Drawer để đưa toàn bộ job ở trạng thái `failed` / `interrupted` trở lại hàng đợi chỉ với 1 lần bấm. | Hữu ích khi Colab tunnel tạm rớt rồi kết nối lại. |
+| 5 | **Đánh dấu Yêu thích (`is_favorite`) & Dọn ảnh không thích** | Cho phép ghim/yêu thích ảnh ngay trên card/lightbox, thêm bộ lọc *Yêu thích* trong Gallery và hành động dọn các ảnh không được ghim (có xác nhận). | An toàn hơn khi quản lý chat dài nhiều ảnh biến thể. |
+| 6 | **Batch Seed / Variation (1–4 biến thể)** | Thêm ô `Số biến thể (1–4)` trong Preview Modal để gửi nền nhiều seed khác nhau cho cùng 1 prompt trong 1 thao tác. | Dễ chọn tấm đẹp nhất mà không cần nhân bản tab cảnh thủ công. |
+| 7 | **So sánh A/B Before/After** | Chế độ xem đối chiếu cạnh nhau (hoặc thanh trượt) 2 ảnh trong Gallery/Lightbox. | Tiện đánh giá các combo Group 1 LoRA (`combo_core_mp` vs `combo_core_imp` vs `combo_full_light`) hoặc so sánh các checkpoint Anima. |
+| 8 | **Preset theo Character Card / Scene Profile** | Cho phép gắn `default_group1_lora_preset_id` hoặc `orchestrator_custom_note` riêng theo từng Character Card đang mở. | Không phải đổi preset/OOC thủ công mỗi khi chuyển sang card nhân vật khác. |
+| 9 | **Hiển thị dung lượng & thời gian tạo trong Lightbox Metadata** | Đưa `size_bytes`, `compression_method` (từ backend nén ảnh) và `elapsed_ms` (từ job) thành metadata chips trong Lightbox. | Dữ liệu `size_bytes`/`compression_method` đã được backend trả về; chỉ cần gắn thêm lên `buildAttachedItem()` và Lightbox UI. |

@@ -9,6 +9,10 @@ import {
   summarizeWorkflow,
 } from "./workflows.mjs";
 import { createJobManager } from "./jobs.mjs";
+import {
+  compressImageBuffer,
+  getCompressionBackendName,
+} from "./image-compress.mjs";
 
 export const info = {
   id: "anima-bridge",
@@ -36,6 +40,10 @@ const DEFAULT_CONFIG = {
   poll_interval_ms: 500,
   timeout_ms: 180000,
   max_concurrent_jobs: 1,
+  image_compression_enabled: true,
+  image_compression_format: "auto",
+  image_compression_quality: 85,
+  image_strip_metadata: false,
 };
 
 const workflowStore = createWorkflowStore(WORKFLOWS_DIR);
@@ -143,6 +151,17 @@ function publicConfig(cfg) {
       4,
       Math.max(1, Number(cfg.max_concurrent_jobs) || 1),
     ),
+    image_compression_enabled: cfg.image_compression_enabled !== false,
+    image_compression_format: ["auto", "webp", "jpeg", "png"].includes(
+      String(cfg.image_compression_format || "auto").toLowerCase(),
+    )
+      ? String(cfg.image_compression_format || "auto").toLowerCase()
+      : "auto",
+    image_compression_quality: Math.min(
+      100,
+      Math.max(10, Math.round(Number(cfg.image_compression_quality) || 85)),
+    ),
+    image_strip_metadata: Boolean(cfg.image_strip_metadata),
   };
 }
 
@@ -471,15 +490,31 @@ async function downloadAndSaveOutputImages(
       };
     }
 
-    const imgBuffer = Buffer.from(await viewRes.arrayBuffer());
-    const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString("hex")}.png`;
-    fs.writeFileSync(path.join(targetDir, outFilename), imgBuffer);
+    const rawBuffer = Buffer.from(await viewRes.arrayBuffer());
+    const comp = await compressImageBuffer(rawBuffer, {
+      enabled: cfg.image_compression_enabled !== false,
+      format: cfg.image_compression_format || "auto",
+      quality: cfg.image_compression_quality ?? 85,
+      stripMetadata: Boolean(cfg.image_strip_metadata),
+    });
+    const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString("hex")}.${comp.ext}`;
+    fs.writeFileSync(path.join(targetDir, outFilename), comp.buffer);
+    if (comp.compressed) {
+      const pct = ((1 - comp.final_size / comp.original_size) * 100).toFixed(1);
+      console.info(
+        `[anima-bridge] Compressed ${outFilename} (${comp.method}): ${(comp.original_size / 1024).toFixed(0)}KB -> ${(comp.final_size / 1024).toFixed(0)}KB (-${pct}%)`,
+      );
+    }
 
     images.push({
       filename: outFilename,
       image_url: `/user/images/anima_gen/${safeChat}/${outFilename}`,
       output_node_id,
       output_label,
+      size_bytes: comp.final_size,
+      original_size_bytes: comp.original_size,
+      compressed: comp.compressed,
+      compression_method: comp.method,
     });
   }
 
@@ -505,8 +540,12 @@ export async function init(router) {
     console.warn("[anima-bridge] Job startup recovery error:", err.message);
   });
 
-  router.get("/config", (_req, res) => {
-    res.json(publicConfig(loadConfig()));
+  router.get("/config", async (_req, res) => {
+    const backend = await getCompressionBackendName();
+    res.json({
+      ...publicConfig(loadConfig()),
+      image_compression_backend: backend,
+    });
   });
 
   router.get("/health", async (_req, res) => {
@@ -594,12 +633,35 @@ export async function init(router) {
           Math.max(1, Number(body.max_concurrent_jobs) || DEFAULT_CONFIG.max_concurrent_jobs),
         );
       }
+      if (typeof body.image_compression_enabled === "boolean") {
+        next.image_compression_enabled = body.image_compression_enabled;
+      }
+      if (typeof body.image_compression_format === "string") {
+        const fmt = body.image_compression_format.trim().toLowerCase();
+        if (["auto", "webp", "jpeg", "png"].includes(fmt)) {
+          next.image_compression_format = fmt;
+        }
+      }
+      if (body.image_compression_quality !== undefined) {
+        const q = Math.round(Number(body.image_compression_quality));
+        if (Number.isFinite(q)) {
+          next.image_compression_quality = Math.min(100, Math.max(10, q));
+        }
+      }
+      if (typeof body.image_strip_metadata === "boolean") {
+        next.image_strip_metadata = body.image_strip_metadata;
+      }
       if (body.clear_cf_token === true) {
         next.cf_access_client_id = "";
         next.cf_access_client_secret = "";
       }
       saveConfig(next);
-      return res.json({ ok: true, ...publicConfig(next) });
+      const backend = await getCompressionBackendName();
+      return res.json({
+        ok: true,
+        ...publicConfig(next),
+        image_compression_backend: backend,
+      });
     } catch (err) {
       return res
         .status(400)

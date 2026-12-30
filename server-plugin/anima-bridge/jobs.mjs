@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { atomicWriteJson } from "./workflows.mjs";
+import { compressImageBuffer } from "./image-compress.mjs";
 
 const MAX_JOBS = 100;
 const HEARTBEAT_MS = 25000;
@@ -231,14 +232,30 @@ export function createJobManager({
         err.error_type = classifyHttpError(viewRes, text);
         throw err;
       }
-      const imgBuffer = Buffer.from(await viewRes.arrayBuffer());
-      const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString("hex")}.png`;
-      fs.writeFileSync(path.join(targetDir, outFilename), imgBuffer);
+      const rawBuffer = Buffer.from(await viewRes.arrayBuffer());
+      const comp = await compressImageBuffer(rawBuffer, {
+        enabled: cfg.image_compression_enabled !== false,
+        format: cfg.image_compression_format || "auto",
+        quality: cfg.image_compression_quality ?? 85,
+        stripMetadata: Boolean(cfg.image_strip_metadata),
+      });
+      const outFilename = `${Date.now()}_${seed}_${crypto.randomBytes(3).toString("hex")}.${comp.ext}`;
+      fs.writeFileSync(path.join(targetDir, outFilename), comp.buffer);
+      if (comp.compressed) {
+        const pct = ((1 - comp.final_size / comp.original_size) * 100).toFixed(1);
+        console.info(
+          `[anima-bridge] Compressed ${outFilename} (${comp.method}): ${(comp.original_size / 1024).toFixed(0)}KB -> ${(comp.final_size / 1024).toFixed(0)}KB (-${pct}%)`,
+        );
+      }
       saved.push({
         image_url: `/user/images/anima_gen/${safeChat}/${outFilename}`,
         filename: outFilename,
         output_node_id,
         output_label,
+        size_bytes: comp.final_size,
+        original_size_bytes: comp.original_size,
+        compressed: comp.compressed,
+        compression_method: comp.method,
       });
     }
     return saved;

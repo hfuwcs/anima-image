@@ -307,6 +307,27 @@ body.anima-modal-open {
     transform: scale(1.08);
 }
 
+.anima-quickgen-btn {
+    cursor: pointer;
+    transition: transform var(--anima-transition), color var(--anima-transition), opacity var(--anima-transition);
+}
+
+.anima-quickgen-btn:hover {
+    color: var(--anima-warn);
+    transform: scale(1.1);
+}
+
+.anima-quickgen-btn.is-busy {
+    color: var(--anima-warn);
+    pointer-events: none;
+    animation: animaQuickPulse 0.9s ease-in-out infinite;
+}
+
+@keyframes animaQuickPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.92); }
+}
+
 /* Focus visibility */
 .anima-modal :focus-visible,
 .anima-lightbox :focus-visible,

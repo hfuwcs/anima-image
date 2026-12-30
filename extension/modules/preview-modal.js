@@ -471,6 +471,182 @@ function collectChatImages() {
   return results;
 }
 
+function buildScenePayloadForMes(mesId, scene, sceneIndexOverride, allRefs) {
+  const wf = getWorkflowById(scene.workflow_type);
+  const hasRefs = Boolean(wf?.capabilities?.supports_refs);
+  const hasSnapRef = wfSupportsSnapRef(wf);
+  const hasInit = Boolean(wf?.capabilities?.supports_init_image);
+  const isAnimaFamily = !wf?.model_family || wf.model_family === "anima";
+  const maxRefs = Number(wf?.capabilities?.max_refs) || (hasRefs ? 2 : 0);
+  const snapMode =
+    scene.mode || scene.extra_params?.mode || "Character & Style";
+  const allowRef2 =
+    maxRefs >= 2 && (!hasSnapRef || scene.two_characters || snapMode === "Mix");
+  const refs = hasRefs
+    ? [scene.ref_1, allowRef2 ? scene.ref_2 : ""]
+        .filter(Boolean)
+        .slice(0, maxRefs)
+    : [];
+  const snaprefParams = hasSnapRef
+    ? {
+        mode: snapMode,
+        two_characters:
+          Boolean(scene.two_characters ?? scene.extra_params?.two_characters) &&
+          refs.length >= 2 &&
+          snapMode !== "Mix" &&
+          snapMode !== "Style",
+        fidelity: Number(
+          scene.fidelity ?? scene.extra_params?.fidelity ?? 0.9,
+        ),
+      }
+    : null;
+  const refCharIds = [];
+  for (const fn of refs) {
+    const match = allRefs.find((r) => r.filename === fn);
+    if (match?.char_id) refCharIds.push(match.char_id);
+  }
+  const charIds = Array.from(
+    new Set([
+      ...(Array.isArray(scene.character_ids) ? scene.character_ids : []),
+      ...refCharIds,
+    ]),
+  );
+
+  return {
+    chat_id: getSafeChatId(),
+    mes_id: mesId,
+    scene_index: sceneIndexOverride ?? scene.scene_index ?? 1,
+    workflow_type: scene.workflow_type,
+    checkpoint_name: isAnimaFamily ? getSettings().active_checkpoint : undefined,
+    seed: Number.isFinite(Number(scene.seed)) ? Number(scene.seed) : -1,
+    width: Number(scene.width) || Number(wf?.defaults?.width) || 512,
+    height: Number(scene.height) || Number(wf?.defaults?.height) || 320,
+    aspect_ratio:
+      scene.aspect_ratio || wf?.defaults?.aspect_ratio || "2:3 (Portrait)",
+    megapixels: Number.isFinite(Number(scene.megapixels))
+      ? Number(scene.megapixels)
+      : Number(wf?.defaults?.megapixels) || 1.0,
+    multiple: Number.isFinite(Number(scene.multiple))
+      ? Number(scene.multiple)
+      : Number(wf?.defaults?.multiple) || 64,
+    steps: Number(scene.steps) || Number(wf?.defaults?.steps) || 30,
+    cfg: Number.isFinite(Number(scene.cfg))
+      ? Number(scene.cfg)
+      : Number(wf?.defaults?.cfg) || 4.0,
+    sampler: scene.sampler || wf?.defaults?.sampler || "euler",
+    scheduler: scene.scheduler || wf?.defaults?.scheduler || "normal",
+    snapref_params: snaprefParams,
+    group1_loras: isAnimaFamily
+      ? computeSceneGroup1Loras(scene, wf).loras
+      : undefined,
+    extra_params:
+      scene.extra_params && typeof scene.extra_params === "object"
+        ? { ...scene.extra_params }
+        : {},
+    refs,
+    init_image: hasInit ? scene.init_image || "" : "",
+    positive_prompt: scene.positive_prompt || "",
+    negative_prompt:
+      wf?.capabilities?.supports_negative_prompt === false
+        ? ""
+        : scene.negative_prompt ??
+          getSettings().default_negative_prompt ??
+          DEFAULT_NEGATIVE_PROMPT,
+    character_ids: charIds,
+    ...(getSettings().debug_mode
+      ? {
+          debug_info: {
+            ...(scene.debug_info || {}),
+            checkpoint_name: isAnimaFamily
+              ? getSettings().active_checkpoint || ""
+              : "",
+          },
+        }
+      : {}),
+  };
+}
+
+const activeQuickGenMesIds = new Set();
+
+function syncQuickGenButtonState(mesId, isRunning) {
+  const btn = document.querySelector(
+    `#chat .mes[mesid="${mesId}"] .anima-quickgen-btn`,
+  );
+  if (!btn) return;
+  btn.classList.toggle("is-busy", isRunning);
+  btn.setAttribute("aria-busy", isRunning ? "true" : "false");
+  btn.title = isRunning
+    ? "Đang chạy Quick Generate..."
+    : "Anima Quick Generate (Run AI → Gửi chạy nền)";
+}
+
+export async function quickGenerateForMessage(mesId) {
+  const ctx = getCtx();
+  const msg = ctx?.chat?.[mesId];
+  if (!msg) {
+    showToast(`Không tìm thấy dữ liệu tin nhắn #${mesId}.`, "err");
+    return false;
+  }
+  if (activeQuickGenMesIds.has(mesId)) {
+    showToast(`Tin nhắn #${mesId} đang chạy Quick Generate...`, "");
+    return false;
+  }
+
+  activeQuickGenMesIds.add(mesId);
+  syncQuickGenButtonState(mesId, true);
+  const settings = getSettings();
+  const orchNote = String(settings.orchestrator_custom_note || "");
+  const allRefs = getAllRegisteredRefs();
+  let drafts = null;
+
+  showToast(`⚡ Quick Generate #${mesId}: đang chạy AI Pipeline...`, "");
+  try {
+    const out = await runFullPipeline(mesId, {
+      orchestratorNote: orchNote,
+    });
+    drafts = out.scenes.map(({ rawScene, routed, worker }) =>
+      routedToSceneDraft(rawScene, routed, worker, out.orchestrator),
+    );
+    if (drafts.length === 0) {
+      throw new Error("AI Pipeline không trả về cảnh nào.");
+    }
+    const payloads = drafts.map((sc, idx) =>
+      buildScenePayloadForMes(mesId, sc, idx + 1, allRefs),
+    );
+    await enqueueJobs(payloads);
+    showToast(
+      `⚡ #${mesId}: đã tự động gửi ${payloads.length} job chạy nền!`,
+      "ok",
+    );
+    return true;
+  } catch (err) {
+    if (Array.isArray(drafts) && drafts.length > 0) {
+      try {
+        setSavedSceneDrafts(getSafeChatId(), mesId, {
+          scenes: JSON.parse(JSON.stringify(drafts)),
+          activeIdx: 0,
+          orchNote,
+        });
+      } catch {
+        // Ignore serialization error
+      }
+      showToast(
+        `⚡ #${mesId} lỗi gửi hàng đợi (đã lưu tạm prompt — mở icon đũa phép để gửi lại): ${err?.message || err}`,
+        "err",
+      );
+    } else {
+      showToast(
+        `⚡ Quick Generate #${mesId} lỗi: ${err?.message || err}`,
+        "err",
+      );
+    }
+    return false;
+  } finally {
+    activeQuickGenMesIds.delete(mesId);
+    syncQuickGenButtonState(mesId, false);
+  }
+}
+
 export function openPreviewModal(mesId, _mesEl, options = {}) {
   const ctx = getCtx();
   const msg = ctx?.chat?.[mesId];
@@ -1001,104 +1177,8 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
   document.addEventListener("keydown", onKeyDown);
   cancelBtn.addEventListener("click", () => close());
 
-  const getCharsFromRefs = (refFilenames) => {
-    const ids = new Set();
-    for (const fn of refFilenames) {
-      const match = allRefs.find((r) => r.filename === fn);
-      if (match?.char_id) ids.add(match.char_id);
-    }
-    return Array.from(ids);
-  };
-
-  const buildScenePayload = (scene, sceneIndexOverride) => {
-    const wf = getWorkflowById(scene.workflow_type);
-    const hasRefs = Boolean(wf?.capabilities?.supports_refs);
-    const hasSnapRef = wfSupportsSnapRef(wf);
-    const hasInit = Boolean(wf?.capabilities?.supports_init_image);
-    const isAnimaFamily = !wf?.model_family || wf.model_family === "anima";
-    const maxRefs = Number(wf?.capabilities?.max_refs) || (hasRefs ? 2 : 0);
-    const snapMode =
-      scene.mode || scene.extra_params?.mode || "Character & Style";
-    const allowRef2 =
-      maxRefs >= 2 && (!hasSnapRef || scene.two_characters || snapMode === "Mix");
-    const refs = hasRefs
-      ? [scene.ref_1, allowRef2 ? scene.ref_2 : ""]
-          .filter(Boolean)
-          .slice(0, maxRefs)
-      : [];
-    const snaprefParams = hasSnapRef
-      ? {
-          mode: snapMode,
-          two_characters:
-            Boolean(scene.two_characters ?? scene.extra_params?.two_characters) &&
-            refs.length >= 2 &&
-            snapMode !== "Mix" &&
-            snapMode !== "Style",
-          fidelity: Number(
-            scene.fidelity ?? scene.extra_params?.fidelity ?? 0.9,
-          ),
-        }
-      : null;
-    const charIds = Array.from(
-      new Set([
-        ...(Array.isArray(scene.character_ids) ? scene.character_ids : []),
-        ...getCharsFromRefs(refs),
-      ]),
-    );
-
-    return {
-      chat_id: getSafeChatId(),
-      mes_id: mesId,
-      scene_index: sceneIndexOverride ?? scene.scene_index ?? 1,
-      workflow_type: scene.workflow_type,
-      checkpoint_name: isAnimaFamily ? getSettings().active_checkpoint : undefined,
-      seed: Number.isFinite(Number(scene.seed)) ? Number(scene.seed) : -1,
-      width: Number(scene.width) || Number(wf?.defaults?.width) || 512,
-      height: Number(scene.height) || Number(wf?.defaults?.height) || 320,
-      aspect_ratio:
-        scene.aspect_ratio || wf?.defaults?.aspect_ratio || "2:3 (Portrait)",
-      megapixels: Number.isFinite(Number(scene.megapixels))
-        ? Number(scene.megapixels)
-        : Number(wf?.defaults?.megapixels) || 1.0,
-      multiple: Number.isFinite(Number(scene.multiple))
-        ? Number(scene.multiple)
-        : Number(wf?.defaults?.multiple) || 64,
-      steps: Number(scene.steps) || Number(wf?.defaults?.steps) || 30,
-      cfg: Number.isFinite(Number(scene.cfg))
-        ? Number(scene.cfg)
-        : Number(wf?.defaults?.cfg) || 4.0,
-      sampler: scene.sampler || wf?.defaults?.sampler || "euler",
-      scheduler: scene.scheduler || wf?.defaults?.scheduler || "normal",
-      snapref_params: snaprefParams,
-      group1_loras: isAnimaFamily
-        ? computeSceneGroup1Loras(scene, wf).loras
-        : undefined,
-      extra_params:
-        scene.extra_params && typeof scene.extra_params === "object"
-          ? { ...scene.extra_params }
-          : {},
-      refs,
-      init_image: hasInit ? scene.init_image || "" : "",
-      positive_prompt: scene.positive_prompt || "",
-      negative_prompt:
-        wf?.capabilities?.supports_negative_prompt === false
-          ? ""
-          : scene.negative_prompt ??
-            getSettings().default_negative_prompt ??
-            DEFAULT_NEGATIVE_PROMPT,
-      character_ids: charIds,
-      ...(getSettings().debug_mode
-        ? {
-            debug_info: {
-              ...(scene.debug_info || {}),
-              checkpoint_name: isAnimaFamily
-                ? getSettings().active_checkpoint || ""
-                : "",
-            },
-          }
-        : {}),
-    };
-  };
+  const buildScenePayload = (scene, sceneIndexOverride) =>
+    buildScenePayloadForMes(mesId, scene, sceneIndexOverride, allRefs);
 
   const renderTabs = () => {
     tabBar.textContent = "";

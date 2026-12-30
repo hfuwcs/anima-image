@@ -27,7 +27,10 @@ import {
   runWorkerForScene,
   validateOrchestratorOutput,
 } from "./modules/pipeline.js";
-import { openPreviewModal } from "./modules/preview-modal.js";
+import {
+  openPreviewModal,
+  quickGenerateForMessage,
+} from "./modules/preview-modal.js";
 import { mountSettingsPanel } from "./modules/settings.js";
 import { getActiveGalleryNav } from "./modules/state.js";
 import { refreshWorkflows } from "./modules/workflows.js";
@@ -51,6 +54,21 @@ globalThis.__animaDebug = {
 };
 
 function handleDelegatedClick(e) {
+  const quickTrigger = e.target?.closest?.(".anima-quickgen-btn");
+  if (quickTrigger) {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const mesEl = quickTrigger.closest(".mes");
+    const mesId = Number(mesEl?.getAttribute("mesid"));
+    if (!mesEl || !Number.isInteger(mesId) || mesId < 0) {
+      showToast("Không đọc được mesid của tin nhắn.", "err");
+      return;
+    }
+    void quickGenerateForMessage(mesId);
+    return;
+  }
+
   const trigger = e.target?.closest?.(".anima-trigger-btn");
   if (trigger) {
     e.preventDefault();
@@ -197,7 +215,9 @@ function init() {
     "keydown",
     (e) => {
       if (e.key !== "Enter" && e.key !== " ") return;
-      const trigger = e.target?.closest?.(".anima-trigger-btn");
+      const trigger = e.target?.closest?.(
+        ".anima-trigger-btn, .anima-quickgen-btn",
+      );
       if (!trigger) return;
       e.preventDefault();
       trigger.click();

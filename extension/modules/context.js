@@ -100,6 +100,9 @@ export function getSettings() {
   if (typeof s.auto_enqueue_after_run_ai !== "boolean") {
     s.auto_enqueue_after_run_ai = false;
   }
+  if (typeof s.show_quick_generate !== "boolean") {
+    s.show_quick_generate = true;
+  }
   if (!Array.isArray(s.group1_lora_presets)) {
     s.group1_lora_presets = DEFAULT_GROUP1_LORA_PRESETS.map((p) => ({
       id: p.id,

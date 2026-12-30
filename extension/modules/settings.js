@@ -472,6 +472,16 @@ export async function mountSettingsPanel() {
     },
   });
 
+  const showQuickGenCb = el("input", {
+    type: "checkbox",
+    checked: settings.show_quick_generate !== false,
+    onChange: () => {
+      settings.show_quick_generate = showQuickGenCb.checked;
+      saveSettings();
+      decorateAllMessages();
+    },
+  });
+
   const autoSaveDraftsCb = el("input", {
     type: "checkbox",
     checked: settings.auto_save_drafts !== false,
@@ -2221,6 +2231,7 @@ export async function mountSettingsPanel() {
             auto_expand_ooc: Boolean(settings.auto_expand_ooc),
             auto_minimize_on_run_ai: Boolean(settings.auto_minimize_on_run_ai),
             auto_enqueue_after_run_ai: Boolean(settings.auto_enqueue_after_run_ai),
+            show_quick_generate: settings.show_quick_generate !== false,
             auto_save_drafts: settings.auto_save_drafts !== false,
             confirm_delete_image: settings.confirm_delete_image !== false,
             debug_mode: Boolean(settings.debug_mode),
@@ -2386,6 +2397,11 @@ export async function mountSettingsPanel() {
             settings.auto_enqueue_after_run_ai = ux.auto_enqueue_after_run_ai;
             autoEnqueueAfterRunAiCb.checked = ux.auto_enqueue_after_run_ai;
           }
+          if (typeof ux.show_quick_generate === "boolean") {
+            settings.show_quick_generate = ux.show_quick_generate;
+            showQuickGenCb.checked = ux.show_quick_generate;
+            decorateAllMessages();
+          }
           if (typeof ux.auto_save_drafts === "boolean") {
             settings.auto_save_drafts = ux.auto_save_drafts;
             autoSaveDraftsCb.checked = ux.auto_save_drafts;
@@ -2509,6 +2525,10 @@ export async function mountSettingsPanel() {
     makeCheckboxRow(
       "Tự động gửi tạo ảnh chạy nền ngay sau khi Run AI hoàn tất",
       autoEnqueueAfterRunAiCb,
+    ),
+    makeCheckboxRow(
+      "Hiện nút Quick Generate (⚡) cạnh icon đũa phép trên tin nhắn",
+      showQuickGenCb,
     ),
     makeCheckboxRow(
       "Tự động lưu tạm bản nháp cảnh khi đóng Preview Modal",

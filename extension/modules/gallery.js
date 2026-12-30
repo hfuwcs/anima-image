@@ -260,17 +260,36 @@ export function decorateMessageEl(mesEl) {
     return;
 
   const mesButtons = mesEl.querySelector(".mes_buttons");
-  if (mesButtons && !mesButtons.querySelector(".anima-trigger-btn")) {
-    mesButtons.prepend(
-      el("div", {
+  if (mesButtons) {
+    if (!mesButtons.querySelector(".anima-trigger-btn")) {
+      mesButtons.prepend(
+        el("div", {
+          className:
+            "mes_button fa-solid fa-wand-magic-sparkles interactable anima-trigger-btn",
+          title: "Anima Image",
+          tabindex: "0",
+          role: "button",
+          "aria-label": "Mở Anima Image",
+        }),
+      );
+    }
+    const existingQuick = mesButtons.querySelector(".anima-quickgen-btn");
+    const showQuick = getSettings().show_quick_generate !== false;
+    if (showQuick && !existingQuick) {
+      const quickBtn = el("div", {
         className:
-          "mes_button fa-solid fa-wand-magic-sparkles interactable anima-trigger-btn",
-        title: "Anima Image",
+          "mes_button fa-solid fa-bolt interactable anima-quickgen-btn",
+        title: "Anima Quick Generate (Run AI → Gửi chạy nền)",
         tabindex: "0",
         role: "button",
-        "aria-label": "Mở Anima Image",
-      }),
-    );
+        "aria-label": "Quick Generate ảnh Anima",
+      });
+      const triggerBtn = mesButtons.querySelector(".anima-trigger-btn");
+      if (triggerBtn) triggerBtn.after(quickBtn);
+      else mesButtons.prepend(quickBtn);
+    } else if (!showQuick && existingQuick) {
+      existingQuick.remove();
+    }
   }
   renderMessageGallery(mesEl, mesId);
 }
