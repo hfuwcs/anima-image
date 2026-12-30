@@ -1188,6 +1188,14 @@ export function buildWorkerMessages(routedScene) {
         "STYLE LOCK: User style tags are prepended automatically after your response. Do NOT write masterpiece or any @artist tags.",
       );
     }
+    const payloadChars = Array.isArray(routedScene.worker_payload?.characters)
+      ? routedScene.worker_payload.characters
+      : [];
+    if (payloadChars.length >= 2) {
+      extraSections.push(
+        "MULTI_CHAR_LOCK: Do NOT use OC display_name values in POSITIVE or Block 4. Refer to each character by position_hint (left/center/right) plus their own visible hair/eyes/unique traits (for has_ref:false) or position only (for has_ref:true). Keep every identity_tags trait and outfit strictly attached to its owning character object — never swap traits or garments between characters.",
+      );
+    }
     const g1 = routedScene.group1_loras || null;
     if (g1) {
       if (g1.rendering_detailer?.on || g1.context_detailer?.on) {
