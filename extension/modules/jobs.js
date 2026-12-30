@@ -422,6 +422,17 @@ export function initJobSync() {
   ensurePolling();
 }
 
+export function restoreMinimizedModal() {
+  const minimized = getMinimizedModal();
+  if (!minimized) return false;
+  const fn = minimized.onRestore || minimized.restore;
+  if (typeof fn === "function") {
+    fn();
+    return true;
+  }
+  return false;
+}
+
 export function renderJobPill() {
   const state = getJobsState();
   const minimized = getMinimizedModal();
@@ -451,30 +462,99 @@ export function renderJobPill() {
     });
     document.body.appendChild(wrap);
   }
-  wrap.textContent = "";
 
+  // Update minimized pill IN PLACE so polling/onProgress never destroys the button mid-tap on mobile
+  let minPill = wrap.querySelector('[data-anima-action="restore-minimized"]');
   if (minimized) {
-    const minPill = el(
-      "button",
-      {
-        type: "button",
-        className: "anima-job-pill is-minimized",
-        title: minimized.label || "Mở lại AI Pipeline",
-        onClick: () => {
-          (minimized.onRestore || minimized.restore)?.();
+    if (!minPill) {
+      minPill = el(
+        "button",
+        {
+          type: "button",
+          className: "anima-job-pill is-minimized",
+          "data-anima-action": "restore-minimized",
         },
-      },
-      [
-        el("span", { className: "anima-spinner", "aria-hidden": "true" }),
-        el("span", {
-          text: minimized.label || "AI Pipeline đang chạy...",
-        }),
-      ],
-    );
-    wrap.appendChild(minPill);
+        [
+          el("span", { className: "anima-spinner", "aria-hidden": "true" }),
+          el("span", {
+            className: "anima-job-pill-dot",
+            "aria-hidden": "true",
+            hidden: true,
+          }),
+          el("span", { className: "anima-job-pill-label" }),
+        ],
+      );
+      wrap.prepend(minPill);
+    }
+    const minLabel = minimized.label || "AI Pipeline đang chạy...";
+    const minStatus = minimized.status || "running";
+    minPill.title = minLabel;
+    minPill.setAttribute("aria-label", minLabel);
+    minPill.className = `anima-job-pill is-minimized${
+      minStatus === "error"
+        ? " has-error"
+        : minStatus === "done"
+          ? " is-done"
+          : ""
+    }`;
+    const spinnerEl = minPill.querySelector(".anima-spinner");
+    const statusDotEl = minPill.querySelector(".anima-job-pill-dot");
+    const labelEl = minPill.querySelector(".anima-job-pill-label");
+    if (minStatus === "running") {
+      if (spinnerEl) spinnerEl.hidden = false;
+      if (statusDotEl) statusDotEl.hidden = true;
+    } else {
+      if (spinnerEl) spinnerEl.hidden = true;
+      if (statusDotEl) {
+        statusDotEl.hidden = false;
+        statusDotEl.className = `anima-job-pill-dot ${
+          minStatus === "error" ? "is-error" : "is-ok"
+        }`;
+      }
+    }
+    if (labelEl && labelEl.textContent !== minLabel) {
+      labelEl.textContent = minLabel;
+    }
+  } else if (minPill) {
+    minPill.remove();
   }
 
+  // Update job queue pill IN PLACE so 2.5s polling never drops taps on mobile
+  let jobPill = wrap.querySelector('[data-anima-action="open-jobs"]');
   if (shouldShowJobPill) {
+    if (!jobPill) {
+      jobPill = el(
+        "button",
+        {
+          type: "button",
+          className: "anima-job-pill",
+          "data-anima-action": "open-jobs",
+          title: "Mở hàng đợi render Anima",
+          "aria-label": "Mở hàng đợi render Anima",
+        },
+        [
+          el("span", {
+            className: "anima-spinner",
+            "aria-hidden": "true",
+            hidden: true,
+          }),
+          el("span", {
+            className: "anima-job-pill-dot is-ok",
+            "data-role": "ok-dot",
+            "aria-hidden": "true",
+            hidden: true,
+          }),
+          el("span", { className: "anima-job-pill-label" }),
+          el("span", {
+            className: "anima-job-pill-dot is-error",
+            "data-role": "err-dot",
+            hidden: true,
+          }),
+        ],
+      );
+      wrap.appendChild(jobPill);
+    }
+
     const parts = [];
     if (activeCount > 0) parts.push(`${activeCount} chạy`);
     if (queuedCount > 0) parts.push(`${queuedCount} chờ`);
@@ -482,45 +562,28 @@ export function renderJobPill() {
       parts.push(`${unattachedCount} ảnh mới`);
     }
     const label =
-      parts.length > 0
-        ? parts.join(" · ")
-        : `${failedCount} lỗi`;
+      parts.length > 0 ? parts.join(" · ") : `${failedCount} lỗi`;
 
-    const children = [];
-    if (totalLive > 0) {
-      children.push(
-        el("span", { className: "anima-spinner", "aria-hidden": "true" }),
-      );
-    } else if (unattachedCount > 0) {
-      children.push(
-        el("span", {
-          className: "anima-job-pill-dot is-ok",
-          "aria-hidden": "true",
-        }),
-      );
-    }
-    children.push(el("span", { text: label }));
-    if (failedCount > 0) {
-      children.push(
-        el("span", {
-          className: "anima-job-pill-dot is-error",
-          title: `${failedCount} job lỗi`,
-          "aria-label": `${failedCount} job lỗi`,
-        }),
-      );
-    }
+    jobPill.className = `anima-job-pill${totalLive > 0 ? " is-active" : ""}${failedCount > 0 ? " has-error" : ""}`;
+    const spinnerEl = jobPill.querySelector(".anima-spinner");
+    const okDotEl = jobPill.querySelector('[data-role="ok-dot"]');
+    const labelEl = jobPill.querySelector(".anima-job-pill-label");
+    const errDotEl = jobPill.querySelector('[data-role="err-dot"]');
 
-    const jobPill = el(
-      "button",
-      {
-        type: "button",
-        className: `anima-job-pill${totalLive > 0 ? " is-active" : ""}${failedCount > 0 ? " has-error" : ""}`,
-        "data-anima-action": "open-jobs",
-        title: "Mở hàng đợi render Anima",
-      },
-      children,
-    );
-    wrap.appendChild(jobPill);
+    if (spinnerEl) spinnerEl.hidden = totalLive <= 0;
+    if (okDotEl) okDotEl.hidden = !(totalLive <= 0 && unattachedCount > 0);
+    if (labelEl && labelEl.textContent !== label) {
+      labelEl.textContent = label;
+    }
+    if (errDotEl) {
+      errDotEl.hidden = failedCount <= 0;
+      if (failedCount > 0) {
+        errDotEl.title = `${failedCount} job lỗi`;
+        errDotEl.setAttribute("aria-label", `${failedCount} job lỗi`);
+      }
+    }
+  } else if (jobPill) {
+    jobPill.remove();
   }
 }
 

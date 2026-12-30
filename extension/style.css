@@ -1471,7 +1471,8 @@ body.anima-modal-open {
     position: fixed;
     right: 12px;
     bottom: max(68px, calc(env(safe-area-inset-bottom) + 60px));
-    z-index: 19500;
+    z-index: 29500;
+    max-width: calc(100vw - 24px);
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -1485,11 +1486,12 @@ body.anima-modal-open {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    min-height: 40px;
+    max-width: 100%;
+    min-height: 42px;
     padding: 8px 14px;
     border-radius: 999px;
     border: 1px solid var(--anima-border-strong);
-    background: rgba(16, 22, 34, 0.9);
+    background: rgba(16, 22, 34, 0.94);
     color: var(--anima-text);
     font-size: 0.84em;
     font-weight: 600;
@@ -1497,7 +1499,26 @@ body.anima-modal-open {
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.05);
     cursor: pointer;
     touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: transform var(--anima-transition), box-shadow var(--anima-transition), border-color var(--anima-transition);
+}
+
+.anima-job-pill [hidden],
+.anima-minimized-pill [hidden] {
+    display: none !important;
+}
+
+.anima-job-pill-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.anima-job-pill.is-done {
+    border-color: rgba(74, 222, 128, 0.65);
+    background: rgba(16, 36, 26, 0.94);
+    color: #dcfce7;
 }
 
 .anima-job-pill:hover,
@@ -2173,6 +2194,14 @@ body.anima-modal-open {
         min-height: 28px;
         min-width: 28px;
         padding: 2px 7px;
+    }
+
+    .anima-job-pill-wrap {
+        bottom: max(76px, calc(env(safe-area-inset-bottom) + 68px));
+    }
+
+    .anima-lora-row {
+        grid-template-columns: minmax(0, 1fr) 92px;
     }
 }
 

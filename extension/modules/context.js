@@ -87,8 +87,18 @@ export function getSettings() {
   if (typeof s.confirm_delete_image !== "boolean")
     s.confirm_delete_image = true;
   if (typeof s.debug_mode !== "boolean") s.debug_mode = false;
-  if (s.group1_lora_mode !== "auto" && s.group1_lora_mode !== "off") {
+  if (
+    s.group1_lora_mode !== "auto" &&
+    s.group1_lora_mode !== "off" &&
+    s.group1_lora_mode !== "preset"
+  ) {
     s.group1_lora_mode = "auto";
+  }
+  if (typeof s.default_group1_lora_preset_id !== "string") {
+    s.default_group1_lora_preset_id = "";
+  }
+  if (typeof s.auto_enqueue_after_run_ai !== "boolean") {
+    s.auto_enqueue_after_run_ai = false;
   }
   if (!Array.isArray(s.group1_lora_presets)) {
     s.group1_lora_presets = DEFAULT_GROUP1_LORA_PRESETS.map((p) => ({

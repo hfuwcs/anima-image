@@ -43,6 +43,8 @@ export function resolveGroup1Loras({
   width = 832,
   height = 1216,
   mode = undefined,
+  defaultPresetId = undefined,
+  presets = undefined,
   overrides = null,
 } = {}) {
   const loras = {};
@@ -62,6 +64,8 @@ export function resolveGroup1Loras({
       detailer_active: false,
       lighting_active: false,
       effective_mode: "off",
+      applied_preset_id: "",
+      applied_preset_name: "",
     };
   }
 
@@ -70,7 +74,24 @@ export function resolveGroup1Loras({
     ? "Anima-2.9B (40-block): Auto tắt mặc định LoRA 28-block. Bạn vẫn có thể bật tay / chọn preset để test hoặc dùng với bản đã remap 40-block."
     : "";
 
-  const effectiveMode = mode || getSettings().group1_lora_mode || "auto";
+  const settings = getSettings();
+  const effectiveMode = mode || settings.group1_lora_mode || "auto";
+  const resolvedPresetId =
+    defaultPresetId !== undefined
+      ? String(defaultPresetId || "")
+      : String(settings.default_group1_lora_preset_id || "");
+  const presetList = Array.isArray(presets)
+    ? presets
+    : Array.isArray(settings.group1_lora_presets)
+      ? settings.group1_lora_presets
+      : [];
+  const defaultPreset =
+    effectiveMode === "preset" && resolvedPresetId
+      ? presetList.find((p) => p && p.id === resolvedPresetId && p.loras) || null
+      : null;
+
+  let appliedPresetId = "";
+  let appliedPresetName = "";
   const normRating = normalizeRating(rating);
   const isHighRes =
     Math.max(Number(width) || 0, Number(height) || 0) >= 1536 ||
@@ -85,7 +106,24 @@ export function resolveGroup1Loras({
     Boolean(isSnapRef) || workflowType === "anima_snapref_v3";
   const snapIdentityLocked = snapActive && snapMode !== "Style";
 
-  if (effectiveMode === "auto" && !is40Block) {
+  if (!overrides && defaultPreset) {
+    appliedPresetId = defaultPreset.id;
+    appliedPresetName = defaultPreset.name || defaultPreset.id;
+    for (const spec of GROUP1_LORAS) {
+      const pSlot = defaultPreset.loras?.[spec.key];
+      loras[spec.key] = {
+        on: Boolean(pSlot?.on),
+        strength: clampSpecStrength(
+          spec,
+          pSlot?.strength,
+          spec.default_strength,
+        ),
+      };
+    }
+  } else if (
+    (effectiveMode === "auto" || (effectiveMode === "preset" && !defaultPreset)) &&
+    !is40Block
+  ) {
     // 1. Highres / Aesthetic Boost v1.0
     if (snapActive) {
       loras.highres_boost = {
@@ -208,7 +246,14 @@ export function resolveGroup1Loras({
       loras.rendering_detailer.on || loras.context_detailer.on,
     ),
     lighting_active: Boolean(loras.lighting_enhancer.on),
-    effective_mode: effectiveMode,
+    effective_mode:
+      !overrides && defaultPreset
+        ? "preset"
+        : effectiveMode === "preset" && !defaultPreset
+          ? "auto"
+          : effectiveMode,
+    applied_preset_id: appliedPresetId,
+    applied_preset_name: appliedPresetName,
   };
 }
 const NEGATIVE_PLACEHOLDERS = new Set([

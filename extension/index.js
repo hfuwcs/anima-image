@@ -13,6 +13,7 @@ import {
   fetchJobs,
   initJobSync,
   openJobDrawer,
+  restoreMinimizedModal,
   syncUnattachedJobsForCurrentChat,
 } from "./modules/jobs.js";
 import {
@@ -68,6 +69,18 @@ function handleDelegatedClick(e) {
   const actionEl = e.target?.closest?.("[data-anima-action]");
   if (!actionEl) return;
   const action = actionEl.getAttribute("data-anima-action");
+
+  if (action === "restore-minimized") {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      restoreMinimizedModal();
+    } catch (err) {
+      console.error("[anima-image] restoreMinimizedModal failed:", err);
+      showToast(`Không mở lại được modal: ${err.message || err}`, "err");
+    }
+    return;
+  }
 
   if (action === "open-jobs") {
     e.preventDefault();

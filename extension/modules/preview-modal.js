@@ -41,6 +41,7 @@ import {
 } from "./pipeline.js";
 import {
   clearSavedSceneDrafts,
+  getMinimizedModal,
   getSavedSceneDrafts,
   nextFieldId,
   setMinimizedModal,
@@ -478,7 +479,19 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     return;
   }
 
-  document.querySelector(".anima-modal-backdrop")?.remove();
+  const existingMin = getMinimizedModal();
+  if (
+    existingMin &&
+    existingMin.mesId === mesId &&
+    !options.initialDrafts &&
+    !options.workflowId &&
+    !options.initImage
+  ) {
+    (existingMin.onRestore || existingMin.restore)?.();
+    return;
+  }
+
+  document.querySelector(".anima-preview-backdrop")?.remove();
   setMinimizedModal(null);
   renderJobPill();
 
@@ -560,6 +573,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
   let isMinimized = false;
   let activeAbort = null;
   let activeMode = ""; // "llm" | "gen"
+  let loraBoxOpen = null;
 
   const markDirty = () => {
     isDirty = true;
@@ -733,6 +747,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       orchNoteArea.value = "";
       syncOrchNoteUi();
       renderOrchPresets();
+      markDirty();
     },
   });
 
@@ -888,11 +903,16 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       count > 0 ? `Gửi chạy nền (${count})` : "Gửi chạy nền (0)";
   };
 
-  const backdrop = el("div", { className: "anima-modal-backdrop" });
+  const backdrop = el("div", {
+    className: "anima-modal-backdrop anima-preview-backdrop",
+  });
 
   const restoreModal = () => {
     isMinimized = false;
     setMinimizedModal(null);
+    if (!backdrop.isConnected) {
+      document.body.appendChild(backdrop);
+    }
     backdrop.hidden = false;
     renderJobPill();
     syncBodyScrollLock();
@@ -904,6 +924,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     backdrop.hidden = true;
     setMinimizedModal({
       mesId,
+      status: "running",
       label: statusLine.textContent || "AI Pipeline đang chạy...",
       onRestore: restoreModal,
       restore: restoreModal,
@@ -1379,6 +1400,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           sc.fidelity = Number(fidSlider.value);
           sc.extra_params.fidelity = sc.fidelity;
           fidValue.textContent = sc.fidelity.toFixed(2);
+          markDirty();
         });
 
         boxChildren.push(
@@ -1418,6 +1440,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         );
         ref1Select.addEventListener("change", () => {
           sc.ref_1 = ref1Select.value;
+          markDirty();
         });
 
         let ref2Select = null;
@@ -1431,6 +1454,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           );
           ref2Select.addEventListener("change", () => {
             sc.ref_2 = ref2Select.value;
+            markDirty();
           });
 
           syncRef2State = () => {
@@ -1624,6 +1648,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
             if (ep.key === "two_characters") sc.two_characters = Boolean(val);
             if (ep.key === "fidelity") sc.fidelity = Number(val);
           }
+          markDirty();
         };
 
         if (ep.type === "boolean") {
@@ -1717,16 +1742,27 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
 
     // Group 1 Enhancer / Detailer LoRAs (Anima family only)
     if (isAnimaFamily && wf?.prompt?.format !== "natural_language") {
+      const settingsNow = getSettings();
       const g1 = computeSceneGroup1Loras(sc, wf);
-      const is40b = Boolean(g1.is_40_block) || is40BlockAnimaCheckpoint(getSettings().active_checkpoint);
+      const is40b =
+        Boolean(g1.is_40_block) ||
+        is40BlockAnimaCheckpoint(settingsNow.active_checkpoint);
       const activeCount = g1.active_keys.length;
+      const defaultMode = settingsNow.group1_lora_mode || "auto";
+      const defaultPresetId =
+        defaultMode === "preset"
+          ? String(settingsNow.default_group1_lora_preset_id || "")
+          : "";
+      const hasDefaultPreset = Boolean(g1.applied_preset_id);
       const loraBadge = el("span", {
         className: `anima-accordion-badge${is40b && activeCount > 0 ? " is-err" : activeCount > 0 ? " is-ok" : ""}`,
         text: is40b
           ? `40-block · ${activeCount} bật`
           : sc.group1_lora_manual
             ? `${activeCount} bật · Thủ công`
-            : `${activeCount} bật · Auto`,
+            : hasDefaultPreset
+              ? `${activeCount} bật · Mặc định`
+              : `${activeCount} bật · ${defaultMode === "off" ? "Off" : "Auto"}`,
       });
       const loraBody = el("div", { className: "anima-lora-body" });
       if (g1.warning) {
@@ -1761,8 +1797,8 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         sc.positive_prompt = assembled.positive;
       };
 
-      const loraPresets = Array.isArray(getSettings().group1_lora_presets)
-        ? getSettings().group1_lora_presets
+      const loraPresets = Array.isArray(settingsNow.group1_lora_presets)
+        ? settingsNow.group1_lora_presets
         : [];
       const matchesLoraPreset = (preset) => {
         if (!preset?.loras || typeof preset.loras !== "object") return false;
@@ -1776,26 +1812,56 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           return Math.abs((Number(cur.strength) || 0) - (Number(p.strength) || 0)) < 0.005;
         });
       };
-      const matchedLoraPreset = sc.group1_lora_manual
-        ? loraPresets.find((p) => matchesLoraPreset(p)) || null
-        : null;
-      const allOffManual =
-        sc.group1_lora_manual &&
+      const matchedLoraPreset = loraPresets.find((p) => matchesLoraPreset(p)) || null;
+      const isGlobalDefaultMatched = Boolean(
+        (matchedLoraPreset && defaultPresetId === matchedLoraPreset.id) ||
+          (!sc.group1_lora_manual &&
+            ((defaultMode === "auto" && !hasDefaultPreset) ||
+              (defaultMode === "off" && activeCount === 0))),
+      );
+      const isAutoActive =
+        !sc.group1_lora_manual && !hasDefaultPreset && defaultMode === "auto";
+      const allOffActive =
+        (sc.group1_lora_manual || defaultMode === "off") &&
         GROUP1_LORAS.every((spec) => !g1.loras[spec.key]?.on);
 
       const presetBar = el("div", { className: "anima-chip-group anima-ooc-presets" });
       presetBar.appendChild(
         el("button", {
           type: "button",
-          className: `anima-chip${!sc.group1_lora_manual ? " is-active" : ""}`,
-          text: "Auto",
+          className: `anima-chip${isAutoActive ? " is-active" : ""}`,
+          text: defaultMode === "auto" ? "Auto ★" : "Auto",
           title: "Tự động cân chỉnh theo Checkpoint / Mode / Rating",
           onClick: () => {
-            sc.group1_lora_manual = false;
-            sc.group1_loras = null;
-            const next = computeSceneGroup1Loras(sc, wf);
-            sc.group1_loras = next.loras;
-            syncBlock1IfNeeded(next.loras);
+            if (defaultMode === "auto") {
+              sc.group1_lora_manual = false;
+              sc.group1_loras = null;
+              const next = computeSceneGroup1Loras(sc, wf);
+              sc.group1_loras = next.loras;
+              syncBlock1IfNeeded(next.loras);
+            } else {
+              const autoRes = resolveGroup1Loras({
+                checkpoint: getSettings().active_checkpoint,
+                workflowType: sc.workflow_type,
+                isAnima: true,
+                isSnapRef: wfSupportsSnapRef(wf),
+                snaprefMode: sc.mode || "Character & Style",
+                rating: sc.rating || sc.raw_scene?.rating || "safe",
+                characterCount:
+                  Array.isArray(sc.raw_scene?.characters) && sc.raw_scene.characters.length > 0
+                    ? sc.raw_scene.characters.length
+                    : sc.two_characters
+                      ? 2
+                      : 1,
+                hasCustomStyle: Boolean(sc.pinned_style_tags?.length),
+                width: sc.width,
+                height: sc.height,
+                mode: "auto",
+              });
+              sc.group1_loras = autoRes.loras;
+              sc.group1_lora_manual = true;
+              syncBlock1IfNeeded(autoRes.loras);
+            }
             markDirty();
             renderSceneForm();
           },
@@ -1804,8 +1870,8 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       presetBar.appendChild(
         el("button", {
           type: "button",
-          className: `anima-chip${allOffManual ? " is-active" : ""}`,
-          text: "Off",
+          className: `anima-chip${allOffActive ? " is-active" : ""}`,
+          text: defaultMode === "off" ? "Off ★" : "Off",
           title: "Tắt toàn bộ Group 1 LoRAs cho cảnh này",
           onClick: () => {
             const next = {};
@@ -1813,7 +1879,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
               next[spec.key] = { on: false, strength: spec.default_strength };
             }
             sc.group1_loras = next;
-            sc.group1_lora_manual = true;
+            sc.group1_lora_manual = defaultMode !== "off";
             syncBlock1IfNeeded(next);
             markDirty();
             renderSceneForm();
@@ -1822,7 +1888,12 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       );
       for (const preset of loraPresets) {
         if (!preset?.name) continue;
-        const isActive = Boolean(matchedLoraPreset && matchedLoraPreset.id === preset.id);
+        const isDefault = defaultPresetId === preset.id;
+        const isActive =
+          (!sc.group1_lora_manual && g1.applied_preset_id === preset.id) ||
+          (sc.group1_lora_manual &&
+            matchedLoraPreset &&
+            matchedLoraPreset.id === preset.id);
         const summary = GROUP1_LORAS.filter((s) => preset.loras?.[s.key]?.on)
           .map((s) => `${s.key}=${preset.loras[s.key].strength}`)
           .join(", ");
@@ -1830,8 +1901,8 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           el("button", {
             type: "button",
             className: `anima-chip${isActive ? " is-active" : ""}`,
-            text: preset.name,
-            title: summary || preset.name,
+            text: isDefault ? `${preset.name} ★` : preset.name,
+            title: `${summary || preset.name}${isDefault ? " (Mặc định — giữ nguyên trước & sau Run AI)" : ""}`,
             onClick: () => {
               const next = {};
               for (const spec of GROUP1_LORAS) {
@@ -1839,12 +1910,17 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
                 next[spec.key] = {
                   on: Boolean(pSlot?.on),
                   strength: Number.isFinite(Number(pSlot?.strength))
-                    ? Math.round(Math.min(spec.max, Math.max(spec.min, Number(pSlot.strength))) * 100) / 100
+                    ? Math.round(
+                        Math.min(
+                          spec.max,
+                          Math.max(spec.min, Number(pSlot.strength)),
+                        ) * 100,
+                      ) / 100
                     : spec.default_strength,
                 };
               }
               sc.group1_loras = next;
-              sc.group1_lora_manual = true;
+              sc.group1_lora_manual = !isDefault;
               syncBlock1IfNeeded(next);
               markDirty();
               renderSceneForm();
@@ -1953,6 +2029,48 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         },
       });
 
+      const setDefaultLoraBtn = el("button", {
+        type: "button",
+        className: "anima-mini-btn",
+        text: isGlobalDefaultMatched ? "★ Đang mặc định" : "Đặt mặc định",
+        disabled: isGlobalDefaultMatched && !sc.group1_lora_manual,
+        title:
+          "Đặt preset/chế độ hiện tại làm mặc định (giữ nguyên trước và sau khi bấm Run AI)",
+        onClick: () => {
+          const s = getSettings();
+          if (matchedLoraPreset) {
+            s.group1_lora_mode = "preset";
+            s.default_group1_lora_preset_id = matchedLoraPreset.id;
+            sc.group1_lora_manual = false;
+            sc.group1_loras = null;
+            saveSettings();
+            showToast(
+              `Đã đặt "${matchedLoraPreset.name}" làm preset LoRA mặc định.`,
+              "ok",
+            );
+          } else if (activeCount === 0) {
+            s.group1_lora_mode = "off";
+            s.default_group1_lora_preset_id = "";
+            sc.group1_lora_manual = false;
+            sc.group1_loras = null;
+            saveSettings();
+            showToast("Đã đặt mặc định tắt toàn bộ Group 1 LoRAs.", "ok");
+          } else if (!sc.group1_lora_manual) {
+            s.group1_lora_mode = "auto";
+            s.default_group1_lora_preset_id = "";
+            saveSettings();
+            showToast("Đã đặt chế độ Group 1 LoRAs mặc định là Auto.", "ok");
+          } else {
+            showToast(
+              "Hãy bấm '+ Lưu preset' trước rồi chọn 'Đặt mặc định'.",
+              "err",
+            );
+            return;
+          }
+          renderSceneForm();
+        },
+      });
+
       const delLoraPresetBtn = el("button", {
         type: "button",
         className: "anima-mini-btn anima-danger",
@@ -1971,6 +2089,10 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           s.group1_lora_presets = (s.group1_lora_presets || []).filter(
             (p) => p.id !== matchedLoraPreset.id,
           );
+          if (s.default_group1_lora_preset_id === matchedLoraPreset.id) {
+            s.default_group1_lora_preset_id = "";
+            s.group1_lora_mode = "auto";
+          }
           saveSettings();
           showToast(`Đã xóa preset "${matchedLoraPreset.name}".`, "ok");
           renderSceneForm();
@@ -1980,7 +2102,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       const autoResetBtn = el("button", {
         type: "button",
         className: "anima-mini-btn",
-        text: "Tự động cân chỉnh",
+        text: "Về mặc định",
         hidden: !sc.group1_lora_manual,
         onClick: () => {
           sc.group1_lora_manual = false;
@@ -1999,6 +2121,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
             text: "Patch vào Power Lora Loader (rgthree); bật Masterpiece v5.1 tự thêm very aesthetic.",
           }),
           el("div", { className: "anima-bar-actions" }, [
+            setDefaultLoraBtn,
             saveLoraPresetBtn,
             delLoraPresetBtn,
             autoResetBtn,
@@ -2006,19 +2129,29 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         ]),
       );
 
-      formHost.appendChild(
-        el("details", { className: "anima-lora-box", open: is40b || Boolean(matchedLoraPreset) }, [
+      const initialLoraOpen =
+        loraBoxOpen !== null
+          ? loraBoxOpen
+          : is40b || Boolean(matchedLoraPreset && sc.group1_lora_manual);
+      const loraDetails = el(
+        "details",
+        { className: "anima-lora-box", open: initialLoraOpen },
+        [
           el("summary", { className: "anima-lora-summary" }, [
             el("span", {
               text: matchedLoraPreset
-                ? `Group 1 Enhancer LoRAs · ${matchedLoraPreset.name}`
+                ? `Group 1 Enhancer LoRAs · ${matchedLoraPreset.name}${defaultPresetId === matchedLoraPreset.id ? " ★" : ""}`
                 : "Group 1 Enhancer LoRAs",
             }),
             loraBadge,
           ]),
           loraBody,
-        ]),
+        ],
       );
+      loraDetails.addEventListener("toggle", () => {
+        loraBoxOpen = loraDetails.open;
+      });
+      formHost.appendChild(loraDetails);
     }
 
     // Sampler / Scheduler / CFG / Steps
@@ -2352,6 +2485,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
             showToast("AI Pipeline đã xong! Bấm pill để duyệt.", "ok");
             setMinimizedModal({
               mesId,
+              status: "done",
               label: "AI Pipeline đã xong! Bấm để duyệt.",
               onRestore: restoreModal,
               restore: restoreModal,
@@ -2368,6 +2502,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
             showToast("Lỗi AI Pipeline! Bấm pill để xem.", "err");
             setMinimizedModal({
               mesId,
+              status: "error",
               label: "Lỗi AI Pipeline · Bấm để xem",
               onRestore: restoreModal,
               restore: restoreModal,
@@ -2422,6 +2557,43 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     }
   };
 
+  const enqueueSelectedScenes = async ({ fromAuto = false } = {}) => {
+    const chosen = scenes
+      .map((sc, idx) => ({ sc, sceneNumber: idx + 1 }))
+      .filter(({ sc }) => sc.selected);
+    if (chosen.length === 0) {
+      statusLine.className = "anima-status is-err";
+      statusLine.textContent = "Chưa tích chọn cảnh nào để tạo.";
+      return false;
+    }
+
+    const payloads = chosen.map(({ sc, sceneNumber }) =>
+      buildScenePayload(sc, sceneNumber),
+    );
+    genBtn.disabled = true;
+    statusLine.className = "anima-status";
+    statusLine.textContent = `Đang gửi ${payloads.length} job vào hàng đợi nền...`;
+    try {
+      await enqueueJobs(payloads);
+      showToast(
+        fromAuto
+          ? `Run AI xong — đã tự gửi ${payloads.length} job chạy nền!`
+          : `Đã gửi ${payloads.length} job chạy nền! Bạn có thể tiếp tục chat.`,
+        "ok",
+      );
+      close({ discardDraft: true });
+      return true;
+    } catch (err) {
+      genBtn.disabled = false;
+      if (isMinimized) {
+        restoreModal();
+      }
+      statusLine.className = "anima-status is-err";
+      statusLine.textContent = `Lỗi gửi hàng đợi: ${err.message || err}`;
+      return false;
+    }
+  };
+
   runPipelineBtn.addEventListener("click", async () => {
     if (busy) return;
     if (isDirty && getSettings().confirm_run_ai !== false) {
@@ -2441,6 +2613,8 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     if (getSettings().auto_minimize_on_run_ai) {
       minimizeModal();
     }
+    let pipelineOk = false;
+    let orchAttempts = 1;
     try {
       const out = await runFullPipeline(mesId, {
         signal: activeAbort.signal,
@@ -2450,6 +2624,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           if (isMinimized) {
             setMinimizedModal({
               mesId,
+              status: "running",
               label: msgText,
               onRestore: restoreModal,
               restore: restoreModal,
@@ -2461,22 +2636,12 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       scenes = out.scenes.map(({ rawScene, routed, worker }) =>
         routedToSceneDraft(rawScene, routed, worker, out.orchestrator),
       );
+      orchAttempts = out.orchestrator.attempts || 1;
       activeIdx = 0;
       markDirty();
       renderTabs();
       renderSceneForm();
-      statusLine.className = "anima-status is-ok";
-      statusLine.textContent = `Hoàn tất AI Pipeline: ${scenes.length} cảnh (Orchestrator ${out.orchestrator.attempts} lần thử). Hãy duyệt trước khi bấm Gửi chạy nền.`;
-      if (isMinimized) {
-        showToast("AI Pipeline đã xong! Bấm pill để duyệt.", "ok");
-        setMinimizedModal({
-          mesId,
-          label: "AI Pipeline đã xong! Bấm để duyệt.",
-          onRestore: restoreModal,
-          restore: restoreModal,
-        });
-        renderJobPill();
-      }
+      pipelineOk = true;
     } catch (err) {
       statusLine.className = "anima-status is-err";
       statusLine.textContent =
@@ -2487,6 +2652,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
         showToast("Lỗi AI Pipeline! Bấm pill để xem.", "err");
         setMinimizedModal({
           mesId,
+          status: "error",
           label: "Lỗi AI Pipeline · Bấm để xem",
           onRestore: restoreModal,
           restore: restoreModal,
@@ -2496,6 +2662,27 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
     } finally {
       activeAbort = null;
       setBusy(false);
+    }
+
+    if (!pipelineOk) return;
+
+    if (getSettings().auto_enqueue_after_run_ai && scenes.some((s) => s.selected)) {
+      await enqueueSelectedScenes({ fromAuto: true });
+      return;
+    }
+
+    statusLine.className = "anima-status is-ok";
+    statusLine.textContent = `Hoàn tất AI Pipeline: ${scenes.length} cảnh (Orchestrator ${orchAttempts} lần thử). Hãy duyệt trước khi bấm Gửi chạy nền.`;
+    if (isMinimized) {
+      showToast("AI Pipeline đã xong! Bấm pill để duyệt.", "ok");
+      setMinimizedModal({
+        mesId,
+        status: "done",
+        label: "AI Pipeline đã xong! Bấm để duyệt.",
+        onRestore: restoreModal,
+        restore: restoreModal,
+      });
+      renderJobPill();
     }
   });
 
@@ -2528,33 +2715,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
 
   genBtn.addEventListener("click", async () => {
     if (busy) return;
-    const chosen = scenes
-      .map((sc, idx) => ({ sc, sceneNumber: idx + 1 }))
-      .filter(({ sc }) => sc.selected);
-    if (chosen.length === 0) {
-      statusLine.className = "anima-status is-err";
-      statusLine.textContent = "Chưa tích chọn cảnh nào để tạo.";
-      return;
-    }
-
-    const payloads = chosen.map(({ sc, sceneNumber }) =>
-      buildScenePayload(sc, sceneNumber),
-    );
-    genBtn.disabled = true;
-    statusLine.className = "anima-status";
-    statusLine.textContent = `Đang gửi ${payloads.length} job vào hàng đợi nền...`;
-    try {
-      await enqueueJobs(payloads);
-      showToast(
-        `Đã gửi ${payloads.length} job chạy nền! Bạn có thể tiếp tục chat.`,
-        "ok",
-      );
-      close({ discardDraft: true });
-    } catch (err) {
-      genBtn.disabled = false;
-      statusLine.className = "anima-status is-err";
-      statusLine.textContent = `Lỗi gửi hàng đợi: ${err.message || err}`;
-    }
+    await enqueueSelectedScenes({ fromAuto: false });
   });
 
   renderTabs();

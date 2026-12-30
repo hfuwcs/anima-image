@@ -463,6 +463,15 @@ export async function mountSettingsPanel() {
     },
   });
 
+  const autoEnqueueAfterRunAiCb = el("input", {
+    type: "checkbox",
+    checked: Boolean(settings.auto_enqueue_after_run_ai),
+    onChange: () => {
+      settings.auto_enqueue_after_run_ai = autoEnqueueAfterRunAiCb.checked;
+      saveSettings();
+    },
+  });
+
   const autoSaveDraftsCb = el("input", {
     type: "checkbox",
     checked: settings.auto_save_drafts !== false,
@@ -490,21 +499,67 @@ export async function mountSettingsPanel() {
     },
   });
 
-  const group1LoraModeSelect = makeSelectFromPairs(
-    [
-      ["auto", "Tự động cân chỉnh theo Checkpoint / Mode / Rating"],
-      ["off", "Tắt mặc định (chỉnh tay khi cần)"],
-    ],
-    settings.group1_lora_mode || "auto",
-    (val) => {
-      settings.group1_lora_mode = val === "off" ? "off" : "auto";
+  const getGroup1SelectValue = () => {
+    if (
+      settings.group1_lora_mode === "preset" &&
+      settings.default_group1_lora_preset_id
+    ) {
+      const exists = (settings.group1_lora_presets || []).some(
+        (p) => p?.id === settings.default_group1_lora_preset_id,
+      );
+      if (exists) return `preset:${settings.default_group1_lora_preset_id}`;
+    }
+    return settings.group1_lora_mode === "off" ? "off" : "auto";
+  };
+
+  const group1LoraModeSelect = el("select", {
+    className: "text_pole",
+    onChange: () => {
+      const val = group1LoraModeSelect.value;
+      if (val.startsWith("preset:")) {
+        settings.group1_lora_mode = "preset";
+        settings.default_group1_lora_preset_id = val.slice(7);
+      } else if (val === "off") {
+        settings.group1_lora_mode = "off";
+        settings.default_group1_lora_preset_id = "";
+      } else {
+        settings.group1_lora_mode = "auto";
+        settings.default_group1_lora_preset_id = "";
+      }
       saveSettings();
+      renderLoraPresetsSettings();
     },
-  );
+  });
+
+  const refreshGroup1ModeOptions = () => {
+    const curVal = getGroup1SelectValue();
+    group1LoraModeSelect.textContent = "";
+    const presets = Array.isArray(settings.group1_lora_presets)
+      ? settings.group1_lora_presets
+      : [];
+    const options = [
+      ["auto", "Auto — Tự động cân chỉnh theo Checkpoint / Mode / Rating"],
+      ["off", "Off — Tắt mặc định (chỉnh tay khi cần)"],
+      ...presets
+        .filter((p) => p?.id && p?.name)
+        .map((p) => [`preset:${p.id}`, `Preset mặc định: ${p.name}`]),
+    ];
+    for (const [value, label] of options) {
+      group1LoraModeSelect.appendChild(
+        el("option", {
+          value,
+          text: label,
+          selected: value === curVal,
+        }),
+      );
+    }
+    group1LoraModeSelect.value = curVal;
+  };
 
   // Group 1 LoRA Presets Manager
   const loraPresetsHost = el("div", { className: "anima-char-section" });
   const renderLoraPresetsSettings = () => {
+    refreshGroup1ModeOptions();
     loraPresetsHost.textContent = "";
     const presets = Array.isArray(settings.group1_lora_presets)
       ? settings.group1_lora_presets
@@ -519,6 +574,9 @@ export async function mountSettingsPanel() {
       return;
     }
     presets.forEach((preset, idx) => {
+      const isDefault =
+        settings.group1_lora_mode === "preset" &&
+        settings.default_group1_lora_preset_id === preset.id;
       const summary = Object.entries(preset.loras || {})
         .filter(([, v]) => v && v.on)
         .map(([k, v]) => `${k}=${v.strength}`)
@@ -526,8 +584,26 @@ export async function mountSettingsPanel() {
       loraPresetsHost.appendChild(
         el("div", { className: "anima-guide-card" }, [
           el("div", { className: "anima-section-header" }, [
-            el("strong", { text: preset.name || `Combo #${idx + 1}` }),
+            el("strong", {
+              text: `${preset.name || `Combo #${idx + 1}`}${isDefault ? " ★" : ""}`,
+            }),
             el("div", { className: "anima-bar-actions" }, [
+              el("button", {
+                type: "button",
+                className: `anima-mini-btn${isDefault ? " is-active" : ""}`,
+                text: isDefault ? "Đang mặc định" : "Đặt mặc định",
+                onClick: () => {
+                  if (isDefault) {
+                    settings.group1_lora_mode = "auto";
+                    settings.default_group1_lora_preset_id = "";
+                  } else {
+                    settings.group1_lora_mode = "preset";
+                    settings.default_group1_lora_preset_id = preset.id;
+                  }
+                  saveSettings();
+                  renderLoraPresetsSettings();
+                },
+              }),
               el("button", {
                 type: "button",
                 className: "anima-mini-btn",
@@ -558,6 +634,10 @@ export async function mountSettingsPanel() {
                     danger: true,
                   });
                   if (!ok) return;
+                  if (settings.default_group1_lora_preset_id === preset.id) {
+                    settings.default_group1_lora_preset_id = "";
+                    settings.group1_lora_mode = "auto";
+                  }
                   settings.group1_lora_presets.splice(idx, 1);
                   saveSettings();
                   renderLoraPresetsSettings();
@@ -2140,10 +2220,13 @@ export async function mountSettingsPanel() {
             confirm_run_ai: settings.confirm_run_ai !== false,
             auto_expand_ooc: Boolean(settings.auto_expand_ooc),
             auto_minimize_on_run_ai: Boolean(settings.auto_minimize_on_run_ai),
+            auto_enqueue_after_run_ai: Boolean(settings.auto_enqueue_after_run_ai),
             auto_save_drafts: settings.auto_save_drafts !== false,
             confirm_delete_image: settings.confirm_delete_image !== false,
             debug_mode: Boolean(settings.debug_mode),
             group1_lora_mode: settings.group1_lora_mode || "auto",
+            default_group1_lora_preset_id:
+              settings.default_group1_lora_preset_id || "",
           },
           default_negative_prompt: settings.default_negative_prompt || "",
           active_checkpoint: settings.active_checkpoint || "",
@@ -2299,6 +2382,10 @@ export async function mountSettingsPanel() {
             settings.auto_minimize_on_run_ai = ux.auto_minimize_on_run_ai;
             autoMinimizeRunAiCb.checked = ux.auto_minimize_on_run_ai;
           }
+          if (typeof ux.auto_enqueue_after_run_ai === "boolean") {
+            settings.auto_enqueue_after_run_ai = ux.auto_enqueue_after_run_ai;
+            autoEnqueueAfterRunAiCb.checked = ux.auto_enqueue_after_run_ai;
+          }
           if (typeof ux.auto_save_drafts === "boolean") {
             settings.auto_save_drafts = ux.auto_save_drafts;
             autoSaveDraftsCb.checked = ux.auto_save_drafts;
@@ -2311,10 +2398,20 @@ export async function mountSettingsPanel() {
             settings.debug_mode = ux.debug_mode;
             debugModeCb.checked = ux.debug_mode;
           }
-          if (ux.group1_lora_mode === "auto" || ux.group1_lora_mode === "off") {
-            settings.group1_lora_mode = ux.group1_lora_mode;
-            group1LoraModeSelect.value = ux.group1_lora_mode;
+          if (
+            typeof ux.default_group1_lora_preset_id === "string"
+          ) {
+            settings.default_group1_lora_preset_id =
+              ux.default_group1_lora_preset_id;
           }
+          if (
+            ux.group1_lora_mode === "auto" ||
+            ux.group1_lora_mode === "off" ||
+            ux.group1_lora_mode === "preset"
+          ) {
+            settings.group1_lora_mode = ux.group1_lora_mode;
+          }
+          renderLoraPresetsSettings();
         }
         if (typeof data.default_negative_prompt === "string") {
           settings.default_negative_prompt = data.default_negative_prompt;
@@ -2408,6 +2505,10 @@ export async function mountSettingsPanel() {
     makeCheckboxRow(
       "Tự động thu nhỏ modal khi bấm Run AI để tiếp tục chat",
       autoMinimizeRunAiCb,
+    ),
+    makeCheckboxRow(
+      "Tự động gửi tạo ảnh chạy nền ngay sau khi Run AI hoàn tất",
+      autoEnqueueAfterRunAiCb,
     ),
     makeCheckboxRow(
       "Tự động lưu tạm bản nháp cảnh khi đóng Preview Modal",
