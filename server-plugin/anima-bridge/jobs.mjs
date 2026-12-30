@@ -516,7 +516,10 @@ export function createJobManager({
       }
 
       if (!entry) {
-        const err = new Error(`Timed out waiting for prompt_id ${promptId}`);
+        const timeoutSec = Math.round((Number(cfg.timeout_ms) || 180000) / 1000);
+        const err = new Error(
+          `Timed out waiting for prompt_id ${promptId} (${timeoutSec}s) — ComfyUI có thể vẫn đang chạy.`,
+        );
         err.error_type = "TIMEOUT";
         throw err;
       }

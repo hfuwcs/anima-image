@@ -241,6 +241,14 @@ export async function mountSettingsPanel() {
     max: "4",
     value: "1",
   });
+  const timeoutSecInput = el("input", {
+    type: "number",
+    className: "text_pole",
+    min: "10",
+    max: "3600",
+    step: "10",
+    value: "180",
+  });
   const notifCheckbox = el("input", {
     type: "checkbox",
     checked: Boolean(settings.enable_notifications),
@@ -325,9 +333,15 @@ export async function mountSettingsPanel() {
           Math.max(1, Number(maxConcurrentInput.value) || 1),
         );
         maxConcurrentInput.value = String(maxJobs);
+        const timeoutSec = Math.min(
+          3600,
+          Math.max(10, Math.round(Number(timeoutSecInput.value) || 180)),
+        );
+        timeoutSecInput.value = String(timeoutSec);
         const payload = {
           target_url: urlInput.value.trim(),
           max_concurrent_jobs: maxJobs,
+          timeout_ms: timeoutSec * 1000,
         };
         if (cfIdInput.value.trim()) {
           payload.cf_access_client_id = cfIdInput.value.trim();
@@ -343,10 +357,15 @@ export async function mountSettingsPanel() {
         if (data.max_concurrent_jobs !== undefined) {
           maxConcurrentInput.value = String(data.max_concurrent_jobs);
         }
+        if (data.timeout_ms !== undefined && Number.isFinite(Number(data.timeout_ms))) {
+          timeoutSecInput.value = String(
+            Math.max(10, Math.round(Number(data.timeout_ms) / 1000)),
+          );
+        }
         cfSecretInput.value = "";
         updateCfBadge(data);
         statusEl.className = "anima-status is-ok";
-        statusEl.textContent = `Đã lưu: ${data.target_url} (max jobs: ${data.max_concurrent_jobs ?? maxJobs})`;
+        statusEl.textContent = `Đã lưu: ${data.target_url} (max jobs: ${data.max_concurrent_jobs ?? maxJobs} · timeout: ${timeoutSecInput.value}s)`;
         showToast("Đã lưu cấu hình kết nối.", "ok");
       } catch (err) {
         statusEl.className = "anima-status is-err";
@@ -425,6 +444,44 @@ export async function mountSettingsPanel() {
     },
   });
   negInput.value = settings.default_negative_prompt;
+
+  const defaultArtistInput = el("textarea", {
+    className: "text_pole",
+    rows: "2",
+    placeholder:
+      "vd: ((@hews:1.1), (@dishwasher1910:0.75), (@momoko \\(momopoco\\):0.8):2.0)",
+    onChange: () => {
+      settings.default_artist_style = defaultArtistInput.value.trim();
+      saveSettings();
+    },
+  });
+  defaultArtistInput.value = settings.default_artist_style || "";
+
+  const defaultSnapRefModeSelect = el(
+    "select",
+    {
+      className: "text_pole",
+      onChange: () => {
+        settings.default_snapref_mode =
+          defaultSnapRefModeSelect.value === "Character"
+            ? "Character"
+            : "Character & Style";
+        saveSettings();
+      },
+    },
+    [
+      el("option", {
+        value: "Character & Style",
+        text: "Character & Style — Lấy nhân vật & style từ ảnh ref (bỏ qua artist name)",
+        selected: settings.default_snapref_mode !== "Character",
+      }),
+      el("option", {
+        value: "Character",
+        text: "Character — Chỉ lấy nhân vật từ ảnh ref (giữ artist name)",
+        selected: settings.default_snapref_mode === "Character",
+      }),
+    ],
+  );
 
   const globalHideCheckbox = el("input", {
     type: "checkbox",
@@ -2238,8 +2295,13 @@ export async function mountSettingsPanel() {
             group1_lora_mode: settings.group1_lora_mode || "auto",
             default_group1_lora_preset_id:
               settings.default_group1_lora_preset_id || "",
+            default_snapref_mode:
+              settings.default_snapref_mode === "Character"
+                ? "Character"
+                : "Character & Style",
           },
           default_negative_prompt: settings.default_negative_prompt || "",
+          default_artist_style: settings.default_artist_style || "",
           active_checkpoint: settings.active_checkpoint || "",
           workflows: wfProfiles,
         };
@@ -2288,6 +2350,7 @@ export async function mountSettingsPanel() {
           "group1_lora_presets",
           "ux_settings",
           "default_negative_prompt",
+          "default_artist_style",
           "active_checkpoint",
           "workflows",
         ].some((k) => Object.prototype.hasOwnProperty.call(data, k));
@@ -2427,11 +2490,22 @@ export async function mountSettingsPanel() {
           ) {
             settings.group1_lora_mode = ux.group1_lora_mode;
           }
+          if (
+            ux.default_snapref_mode === "Character & Style" ||
+            ux.default_snapref_mode === "Character"
+          ) {
+            settings.default_snapref_mode = ux.default_snapref_mode;
+            defaultSnapRefModeSelect.value = ux.default_snapref_mode;
+          }
           renderLoraPresetsSettings();
         }
         if (typeof data.default_negative_prompt === "string") {
           settings.default_negative_prompt = data.default_negative_prompt;
           negInput.value = data.default_negative_prompt;
+        }
+        if (typeof data.default_artist_style === "string") {
+          settings.default_artist_style = data.default_artist_style;
+          defaultArtistInput.value = data.default_artist_style;
         }
         if (
           typeof data.active_checkpoint === "string" &&
@@ -2481,7 +2555,10 @@ export async function mountSettingsPanel() {
       makeField("ComfyUI Target URL (Mock hoặc Colab)", urlInput),
       makeField("CF-Access-Client-Id", cfIdInput),
       makeField("CF-Access-Client-Secret", cfSecretInput),
-      makeField("Max Concurrent Jobs (1–4)", maxConcurrentInput),
+      el("div", { className: "anima-row-2" }, [
+        makeField("Max Concurrent Jobs (1–4)", maxConcurrentInput),
+        makeField("Timeout chờ ComfyUI (giây, 10–3600)", timeoutSecInput),
+      ]),
       makeCheckboxRow(
         "Thông báo trình duyệt khi hoàn tất job (khi tab nền)",
         notifCheckbox,
@@ -2503,6 +2580,15 @@ export async function mountSettingsPanel() {
     makeField("Active Checkpoint", ckptSelect),
     makeField("Group 1 Enhancer LoRAs (Anima 28-block)", group1LoraModeSelect),
     loraPresetsHost,
+    makeField("Artist name default (Style tags mặc định)", defaultArtistInput),
+    el("div", {
+      className: "anima-muted",
+      text: "Dùng khi nhân vật trong cảnh chưa có Style tags riêng (vẫn ưu tiên Style tags riêng của từng nhân vật nếu có).",
+    }),
+    makeField(
+      "Chế độ SnapRef mặc định (khi có ảnh ref)",
+      defaultSnapRefModeSelect,
+    ),
     makeField("Default Negative Prompt", negInput),
     makeCheckboxRow(
       "Ẩn toàn bộ ảnh Anima trong khung chat",
@@ -2738,6 +2824,14 @@ export async function mountSettingsPanel() {
       if (cfg?.target_url) urlInput.value = cfg.target_url;
       if (cfg?.max_concurrent_jobs !== undefined) {
         maxConcurrentInput.value = String(cfg.max_concurrent_jobs);
+      }
+      if (
+        cfg?.timeout_ms !== undefined &&
+        Number.isFinite(Number(cfg.timeout_ms))
+      ) {
+        timeoutSecInput.value = String(
+          Math.max(10, Math.round(Number(cfg.timeout_ms) / 1000)),
+        );
       }
       updateCfBadge(cfg);
       syncReadiness();

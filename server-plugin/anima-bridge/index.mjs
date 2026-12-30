@@ -434,11 +434,12 @@ async function pollComfyHistory(
     }
     await sleep(cfg.poll_interval_ms);
   }
+  const timeoutSec = Math.round((Number(cfg.timeout_ms) || 180000) / 1000);
   return {
     error: {
       status: 504,
       error_type: "TIMEOUT",
-      error: `Timed out waiting for prompt_id ${promptId}`,
+      error: `Timed out waiting for prompt_id ${promptId} (${timeoutSec}s) — ComfyUI có thể vẫn đang chạy.`,
     },
   };
 }
@@ -623,7 +624,7 @@ export async function init(router) {
       }
       if (body.timeout_ms !== undefined) {
         next.timeout_ms = Math.min(
-          600000,
+          3600000,
           Math.max(5000, Number(body.timeout_ms) || DEFAULT_CONFIG.timeout_ms),
         );
       }

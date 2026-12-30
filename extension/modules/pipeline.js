@@ -466,8 +466,26 @@ function selectAutoRouteWorkflow(hasRefMax2Chars) {
   );
 }
 
+export function resolveSceneStyleTags(resolved, defaultArtistStyle = "") {
+  const perChar = Array.from(
+    new Set(
+      (resolved || [])
+        .map((x) => String(x.rec?.style_tags || "").trim())
+        .filter(Boolean),
+    ),
+  );
+  if (perChar.length > 0) return perChar;
+  const fallback = String(defaultArtistStyle ?? "").trim();
+  return fallback ? [fallback] : [];
+}
+
 export function routeScene(scene, registry, options = {}) {
-  const mode = options.modeOverride || "Character & Style";
+  const settings = getSettings();
+  const configuredMode =
+    settings.default_snapref_mode === "Character"
+      ? "Character"
+      : "Character & Style";
+  const mode = options.modeOverride || configuredMode;
   const charMap = new Map((registry || []).map((c) => [c.id, c]));
 
   const resolved = (scene.characters || []).map((c) => {
@@ -520,15 +538,8 @@ export function routeScene(scene, registry, options = {}) {
 
   if (!isRefRoute) {
     const preset = SAMPLER_PRESETS[0];
-    const settings = getSettings();
     const pinnedStyleTags = isAnima
-      ? Array.from(
-          new Set(
-            resolved
-              .map((x) => String(x.rec?.style_tags || "").trim())
-              .filter(Boolean),
-          ),
-        )
+      ? resolveSceneStyleTags(resolved, settings.default_artist_style)
       : [];
     const testMode = Boolean(settings.test_mode);
     const estWidth = testMode
@@ -603,13 +614,7 @@ export function routeScene(scene, registry, options = {}) {
 
   const pinnedStyleTags =
     isAnima && keepStyleInSnapRef
-      ? Array.from(
-          new Set(
-            resolved
-              .map((x) => String(x.rec?.style_tags || "").trim())
-              .filter(Boolean),
-          ),
-        )
+      ? resolveSceneStyleTags(resolved, settings.default_artist_style)
       : [];
 
   const payloadChars = resolved.map((x) => {
@@ -642,7 +647,6 @@ export function routeScene(scene, registry, options = {}) {
     return entry;
   });
 
-  const settings = getSettings();
   const testMode = Boolean(settings.test_mode);
   const estWidth = testMode
     ? Number(wfDefaults.test_width) || 512

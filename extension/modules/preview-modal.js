@@ -2543,6 +2543,9 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           sc.positive_prompt = worker.positive;
           sc.negative_prompt = worker.negative;
           sc.character_ids = routed.character_ids || [];
+          sc.pinned_style_tags = Array.isArray(routed.pinned_style_tags)
+            ? [...routed.pinned_style_tags]
+            : [];
           sc.stripped_score_tags = worker.stripped_score_tags || [];
           sc.group1_loras = routed.group1_loras
             ? { ...routed.group1_loras }

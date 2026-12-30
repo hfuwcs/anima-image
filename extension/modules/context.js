@@ -60,6 +60,14 @@ export function getSettings() {
     s.active_checkpoint = CHECKPOINTS[0];
   if (typeof s.default_negative_prompt !== "string")
     s.default_negative_prompt = DEFAULT_NEGATIVE_PROMPT;
+  if (typeof s.default_artist_style !== "string")
+    s.default_artist_style = "";
+  if (
+    s.default_snapref_mode !== "Character & Style" &&
+    s.default_snapref_mode !== "Character"
+  ) {
+    s.default_snapref_mode = "Character & Style";
+  }
   if (!Array.isArray(s.characters)) s.characters = [];
   if (typeof s.orchestrator_profile_id !== "string")
     s.orchestrator_profile_id = "";
