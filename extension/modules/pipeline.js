@@ -87,7 +87,8 @@ export function resolveGroup1Loras({
       : [];
   const defaultPreset =
     effectiveMode === "preset" && resolvedPresetId
-      ? presetList.find((p) => p && p.id === resolvedPresetId && p.loras) || null
+      ? presetList.find((p) => p && p.id === resolvedPresetId && p.loras) ||
+        null
       : null;
 
   let appliedPresetId = "";
@@ -102,8 +103,7 @@ export function resolveGroup1Loras({
   const isYume = ckptLower.includes("animayume");
   const isBase = !isAesthetic && !isYume && !is40Block;
   const snapMode = String(snaprefMode || "Character & Style");
-  const snapActive =
-    Boolean(isSnapRef) || workflowType === "anima_snapref_v3";
+  const snapActive = Boolean(isSnapRef) || workflowType === "anima_snapref_v3";
   const snapIdentityLocked = snapActive && snapMode !== "Style";
 
   if (!overrides && defaultPreset) {
@@ -121,7 +121,8 @@ export function resolveGroup1Loras({
       };
     }
   } else if (
-    (effectiveMode === "auto" || (effectiveMode === "preset" && !defaultPreset)) &&
+    (effectiveMode === "auto" ||
+      (effectiveMode === "preset" && !defaultPreset)) &&
     !is40Block
   ) {
     // 1. Highres / Aesthetic Boost v1.0
@@ -229,9 +230,7 @@ export function resolveGroup1Loras({
     );
   }
   if (loras.lighting_enhancer.on && loras.lighting_enhancer.strength > 0.5) {
-    warnings.push(
-      "Lighting Enhancer > 0.5 có thể làm mềm nét và mờ hậu cảnh.",
-    );
+    warnings.push("Lighting Enhancer > 0.5 có thể làm mềm nét và mờ hậu cảnh.");
   }
 
   return {
@@ -269,7 +268,9 @@ const NEGATIVE_PLACEHOLDERS = new Set([
 ]);
 
 function normalizeRating(rawRating) {
-  const clean = String(rawRating || "").trim().toLowerCase();
+  const clean = String(rawRating || "")
+    .trim()
+    .toLowerCase();
   return VALID_RATINGS.has(clean) ? clean : "safe";
 }
 
@@ -418,7 +419,10 @@ export function validateOrchestratorOutput(obj, registry) {
           errors.push(
             `scenes[${si}].characters[${ci}].character_id "${c.character_id}" không tồn tại trong Registry.`,
           );
-        } else if (c.matched_ref_id !== null && c.matched_ref_id !== undefined) {
+        } else if (
+          c.matched_ref_id !== null &&
+          c.matched_ref_id !== undefined
+        ) {
           const hasRef = (rec.refs || []).some(
             (r) => r.ref_id === c.matched_ref_id,
           );
@@ -444,8 +448,7 @@ function selectAutoRouteWorkflow(hasRefMax2Chars) {
     .filter((w) => w && w.enabled !== false && w.routing?.auto_route !== false)
     .sort(
       (a, b) =>
-        (Number(b.routing?.priority) || 0) -
-        (Number(a.routing?.priority) || 0),
+        (Number(b.routing?.priority) || 0) - (Number(a.routing?.priority) || 0),
     );
 
   for (const wf of candidates) {
@@ -504,7 +507,8 @@ export function routeScene(scene, registry, options = {}) {
     resolved.length <= 2;
 
   const chosenWf = options.workflowIdOverride
-    ? getWorkflowById(options.workflowIdOverride) || selectAutoRouteWorkflow(hasRefMax2Chars)
+    ? getWorkflowById(options.workflowIdOverride) ||
+      selectAutoRouteWorkflow(hasRefMax2Chars)
     : selectAutoRouteWorkflow(hasRefMax2Chars);
   const wfId =
     chosenWf?.id ||
@@ -513,8 +517,8 @@ export function routeScene(scene, registry, options = {}) {
   const isAnima = isAnimaWorkflow(chosenWf, wfId);
   const supportsSnapRef = Boolean(
     chosenWf?.capabilities?.supports_snapref ||
-      chosenWf?.capabilities?.supports_snapref_controls ||
-      wfId === "anima_snapref_v3",
+    chosenWf?.capabilities?.supports_snapref_controls ||
+    wfId === "anima_snapref_v3",
   );
   const isRefRoute =
     Boolean(chosenWf?.capabilities?.supports_refs) &&
@@ -604,7 +608,10 @@ export function routeScene(scene, registry, options = {}) {
       (POS_RANK[b.raw.position_hint] ?? 1),
   );
   const adapterTwoChars =
-    supportsSnapRef && !isStyleOnly && mode !== "Mix" && sortedWithRef.length >= 2;
+    supportsSnapRef &&
+    !isStyleOnly &&
+    mode !== "Mix" &&
+    sortedWithRef.length >= 2;
   const allRefsMatchOutfit = isStyleOnly
     ? true
     : sortedWithRef.every((x) => Boolean(x.raw.outfit_matches_ref));
@@ -788,7 +795,9 @@ export function parseWorkerOutput(rawText, activeCheckpoint, workflowType) {
   const rawNeg =
     wf?.capabilities?.supports_negative_prompt === false
       ? ""
-      : rawNegText || getSettings().default_negative_prompt || DEFAULT_NEGATIVE_PROMPT;
+      : rawNegText ||
+        getSettings().default_negative_prompt ||
+        DEFAULT_NEGATIVE_PROMPT;
 
   const stripPatterns = Array.isArray(wf?.prompt?.strip_score_on)
     ? wf.prompt.strip_score_on
@@ -906,16 +915,28 @@ function getExcludedCharacterNames(settings, ctx) {
     if (persona) {
       const pLower = persona.toLowerCase();
       const matchesRegistry = (settings.characters || []).some((ch) => {
-        if (String(ch?.name || "").trim().toLowerCase() === pLower) return true;
+        if (
+          String(ch?.name || "")
+            .trim()
+            .toLowerCase() === pLower
+        )
+          return true;
         return Array.isArray(ch?.aliases)
-          ? ch.aliases.some((a) => String(a || "").trim().toLowerCase() === pLower)
+          ? ch.aliases.some(
+              (a) =>
+                String(a || "")
+                  .trim()
+                  .toLowerCase() === pLower,
+            )
           : false;
       });
       if (!matchesRegistry) addName(persona);
     }
   }
 
-  for (const part of String(settings.exclude_character_names || "").split(",")) {
+  for (const part of String(settings.exclude_character_names || "").split(
+    ",",
+  )) {
     addName(part);
   }
   return names;
@@ -965,22 +986,26 @@ export function buildOrchestratorMessages(mesId, options = {}) {
     "Analyze ONLY the target message (using recent messages solely for context and outfit changes).",
     "Rules:",
     "1. Split into multiple scenes only when there are distinct moments, locations, or focal compositions.",
-    "2. Never invent hardcoded default outfits. Derive current_outfit_description dynamically from character_definition and recent context.",
+    "2. Never invent hardcoded default outfits. Derive current_outfit_description dynamically from character_definition and recent context. Describe static clothing state/fit ONLY in current_outfit_description (no poses, limb positions, or actions).",
     '3. Only set character_id to an exact "id" from character_index, or null for unlisted/side characters.',
     '4. Only set matched_ref_id to an exact "ref_id" belonging to that character, or null if none fit.',
     "5. Set outfit_matches_ref=true ONLY if current_outfit_description matches that ref's wearing_note; otherwise false.",
     '6. Use position_hint ("left"|"center"|"right"|"background") so 2-character scenes have clear left/right staging.',
-    "7. Output STRICT JSON ONLY matching the schema below (no prose outside JSON).",
+    "7. CAMERA-FIRST VISIBILITY CULLING: Decide camera_framing first, then describe ONLY body parts, garment details, and environment elements physically visible inside that frame.",
+    "   - If the key action spans from face/shoulders down to legs/feet, choose cowboy shot or full body — NEVER close-up.",
+    "   - For tight close-ups, keep environment_3_layers.background minimal (e.g., blurred surface, bokeh, ambient shadow/color tone) instead of forcing distant architecture, furniture, or floors into view.",
+    "8. SINGLE VISUAL FREEZE-FRAME & CONSISTENCY: In action_and_pose, describe ONE frozen visual instant using concrete sight-only details (omit smells, sounds, internal feelings, and multi-step motion sequences). Ensure zero contradictions across all fields (e.g., consistent left/right limbs and worn vs. removed garments).",
+    "9. Output STRICT JSON ONLY matching the schema below (no prose outside JSON).",
     ...(excludedNames.length > 0
       ? [
-          `8. EXCLUDED / OFF-SCREEN CHARACTERS (${excludedNames.map((n) => `"${n}"`).join(", ")}):`,
+          `10. EXCLUDED / OFF-SCREEN CHARACTERS (${excludedNames.map((n) => `"${n}"`).join(", ")}):`,
           "   - DEFAULT: Do NOT include these character(s) in `characters`, and do NOT mention them by name in `action_and_pose`, `environment_3_layers`, or `camera_framing`. Reframe as a solo/other-character shot, `looking at viewer`, or off-screen first-person POV.",
           "   - EXCEPTION (ONLY when strictly unavoidable for physical contact that would break the scene if omitted — e.g., gripping a sleeve, leg brushing a shin, embracing, holding hands): include them with minimal presence (`character_id: null`, `matched_ref_id: null`, `outfit_matches_ref: false`), explicitly mark `current_outfit_description` as `faceless` (head out of frame / seen from behind / cropped torso-arm-leg only, NO face, hair, or eye details) wearing plain context-appropriate clothing matching the scene's exact setting, era, and role. Keep `camera_framing` firmly focused on the other character(s).",
         ]
       : []),
     ...(directorNote
       ? [
-          `${excludedNames.length > 0 ? 9 : 8}. user_director_note contains an OOC / visual instruction from the user meant ONLY for you as Scene Director. Prioritize and faithfully reflect every detail it requests (props, colors, outfits, poses, framing, character focus) inside the appropriate schema fields (action_and_pose, current_outfit_description, environment_3_layers, lighting_and_mood, camera_framing), while still outputting STRICT JSON ONLY.`,
+          `${excludedNames.length > 0 ? 11 : 10}. user_director_note contains an OOC / visual instruction from the user meant ONLY for you as Scene Director. Prioritize and faithfully reflect every detail it requests (props, colors, outfits, poses, framing, character focus) inside the appropriate schema fields (action_and_pose, current_outfit_description, environment_3_layers, lighting_and_mood, camera_framing), while still outputting STRICT JSON ONLY.`,
         ]
       : []),
     "Schema:",
@@ -1127,7 +1152,9 @@ export function assembleAnimaPrompts({
   const lowerCkpt = String(activeCheckpoint || "").toLowerCase();
   const isAestheticCkpt = isAestheticAnimaCheckpoint(lowerCkpt);
   const masterpieceLoraOn = Boolean(group1Loras?.masterpiece_v51?.on);
-  const patterns = Array.isArray(stripPatterns) ? stripPatterns : SCORE_STRIP_CKPTS;
+  const patterns = Array.isArray(stripPatterns)
+    ? stripPatterns
+    : SCORE_STRIP_CKPTS;
   const shouldStripScore =
     patterns.length > 0 &&
     patterns.some((k) => lowerCkpt.includes(String(k).toLowerCase()));
@@ -1149,7 +1176,10 @@ export function assembleAnimaPrompts({
   const keptPosTags = splitTopLevelTags(tagBlock).filter((tag) => {
     const trimmed = tag.trim();
     if (!trimmed) return false;
-    if (shouldStripScore && /^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(trimmed)) {
+    if (
+      shouldStripScore &&
+      /^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(trimmed)
+    ) {
       strippedScoreTags.push(trimmed);
       return false;
     }
@@ -1217,7 +1247,10 @@ export function assembleAnimaPrompts({
       if (hasCustomStyle && plain === "artist name") {
         continue;
       }
-      if (shouldStripScore && /^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(tag)) {
+      if (
+        shouldStripScore &&
+        /^\(?score_[a-z0-9_]+(?::[\d.]+)?\)?$/i.test(tag)
+      ) {
         strippedScoreTags.push(tag);
         continue;
       }
@@ -1289,8 +1322,14 @@ export function buildWorkerMessages(routedScene) {
       (c) =>
         /\bfaceless\b/i.test(String(c?.current_outfit_description || "")) ||
         /\bfaceless\b/i.test(String(c?.identity_tags || "")) ||
-        /\bhead out of frame\b/i.test(String(c?.current_outfit_description || "")) ||
-        excludedSet.has(String(c?.display_name || "").trim().toLowerCase()),
+        /\bhead out of frame\b/i.test(
+          String(c?.current_outfit_description || ""),
+        ) ||
+        excludedSet.has(
+          String(c?.display_name || "")
+            .trim()
+            .toLowerCase(),
+        ),
     );
     if (hasFacelessChar) {
       extraSections.push(
