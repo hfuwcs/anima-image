@@ -3,6 +3,7 @@ import { CHECKPOINTS, EXT_VERSION, PLUGIN_BASE } from "./constants.js";
 import {
   apiFetch,
   getAuthHeaders,
+  getAvailableCheckpoints,
   getSettings,
   saveSettings,
   slugify,
@@ -416,24 +417,151 @@ export async function mountSettingsPanel() {
     text: ckptShort(settings.active_checkpoint),
   });
 
-  const ckptSelect = el(
-    "select",
-    {
-      className: "text_pole",
-      onChange: () => {
-        settings.active_checkpoint = ckptSelect.value;
-        modelBadge.textContent = ckptShort(settings.active_checkpoint);
-        saveSettings();
-      },
+  const ckptSelect = el("select", {
+    className: "text_pole",
+    onChange: () => {
+      settings.active_checkpoint = ckptSelect.value;
+      modelBadge.textContent = ckptShort(settings.active_checkpoint);
+      saveSettings();
     },
-    CHECKPOINTS.map((name) =>
-      el("option", {
-        value: name,
-        text: name,
-        selected: settings.active_checkpoint === name,
-      }),
-    ),
-  );
+  });
+
+  const customCkptInput = el("input", {
+    type: "text",
+    className: "text_pole",
+    placeholder: "vd: anima-gem-29b-v3.safetensors (khớp tên file trên ComfyUI)",
+  });
+  const customCkptChips = el("div", { className: "anima-chip-group" });
+  const ckptSyncStatus = el("span", { className: "anima-muted", text: "" });
+
+  const refreshCkptOptions = () => {
+    const builtinSet = new Set(CHECKPOINTS);
+    const available = getAvailableCheckpoints();
+    ckptSelect.textContent = "";
+    for (const name of available) {
+      ckptSelect.appendChild(
+        el("option", {
+          value: name,
+          text: builtinSet.has(name) ? name : `${name} (custom)`,
+          selected: settings.active_checkpoint === name,
+        }),
+      );
+    }
+    ckptSelect.value = settings.active_checkpoint;
+    modelBadge.textContent = ckptShort(settings.active_checkpoint);
+
+    customCkptChips.textContent = "";
+    const customs = Array.isArray(settings.custom_checkpoints)
+      ? settings.custom_checkpoints
+      : [];
+    customCkptChips.hidden = customs.length === 0;
+    for (const name of customs) {
+      if (builtinSet.has(name)) continue;
+      customCkptChips.appendChild(
+        el("span", { className: "anima-chip anima-chip-removable" }, [
+          el("span", {
+            text: ckptShort(name),
+            title: `${name} (bấm để chọn)`,
+            onClick: () => {
+              settings.active_checkpoint = name;
+              saveSettings();
+              refreshCkptOptions();
+            },
+          }),
+          el("button", {
+            type: "button",
+            className: "anima-tab-close",
+            text: "×",
+            title: `Xóa "${name}" khỏi danh sách custom`,
+            onClick: () => {
+              settings.custom_checkpoints = (settings.custom_checkpoints || []).filter(
+                (c) => c !== name,
+              );
+              if (settings.active_checkpoint === name) {
+                settings.active_checkpoint = CHECKPOINTS[0];
+              }
+              saveSettings();
+              refreshCkptOptions();
+            },
+          }),
+        ]),
+      );
+    }
+  };
+  refreshCkptOptions();
+
+  const addCustomCkpt = () => {
+    const name = customCkptInput.value.trim();
+    if (!name) return;
+    if (!Array.isArray(settings.custom_checkpoints)) {
+      settings.custom_checkpoints = [];
+    }
+    if (!CHECKPOINTS.includes(name) && !settings.custom_checkpoints.includes(name)) {
+      settings.custom_checkpoints.push(name);
+    }
+    settings.active_checkpoint = name;
+    customCkptInput.value = "";
+    ckptSyncStatus.textContent = `Đã thêm & chọn: ${name}`;
+    saveSettings();
+    refreshCkptOptions();
+    showToast(`Đã thêm checkpoint "${name}".`, "ok");
+  };
+
+  customCkptInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addCustomCkpt();
+    }
+  });
+
+  const addCustomCkptBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn",
+    text: "+ Thêm",
+    onClick: addCustomCkpt,
+  });
+
+  const syncCkptsBtn = el("button", {
+    type: "button",
+    className: "anima-mini-btn anima-primary",
+    text: "↻ Lấy từ ComfyUI",
+    title: "Đồng bộ danh sách model từ UNETLoader & CheckpointLoaderSimple trên ComfyUI",
+    onClick: async () => {
+      syncCkptsBtn.disabled = true;
+      ckptSyncStatus.textContent = "Đang lấy danh sách từ ComfyUI...";
+      try {
+        const data = await apiFetch("/models");
+        const found = Array.isArray(data?.all) ? data.all : [];
+        if (!Array.isArray(settings.custom_checkpoints)) {
+          settings.custom_checkpoints = [];
+        }
+        let added = 0;
+        for (const name of found) {
+          const clean = String(name || "").trim();
+          if (!clean) continue;
+          if (
+            !CHECKPOINTS.includes(clean) &&
+            !settings.custom_checkpoints.includes(clean)
+          ) {
+            settings.custom_checkpoints.push(clean);
+            added++;
+          }
+        }
+        saveSettings();
+        refreshCkptOptions();
+        ckptSyncStatus.textContent = `Đã đồng bộ ${found.length} model (${added} mới).`;
+        showToast(
+          `Tìm thấy ${found.length} checkpoint trên ComfyUI (${added} mới).`,
+          "ok",
+        );
+      } catch (err) {
+        ckptSyncStatus.textContent = `Lỗi đồng bộ: ${err.message}`;
+        showToast(`Không lấy được danh sách model: ${err.message}`, "err");
+      } finally {
+        syncCkptsBtn.disabled = false;
+      }
+    },
+  });
 
   const negInput = el("textarea", {
     className: "text_pole",
@@ -2325,6 +2453,7 @@ export async function mountSettingsPanel() {
           default_negative_prompt: settings.default_negative_prompt || "",
           default_artist_style: settings.default_artist_style || "",
           active_checkpoint: settings.active_checkpoint || "",
+          custom_checkpoints: deepClone(settings.custom_checkpoints || []),
           workflows: wfProfiles,
         };
         const blob = new Blob([JSON.stringify(backup, null, 2)], {
@@ -2374,6 +2503,7 @@ export async function mountSettingsPanel() {
           "default_negative_prompt",
           "default_artist_style",
           "active_checkpoint",
+          "custom_checkpoints",
           "workflows",
         ].some((k) => Object.prototype.hasOwnProperty.call(data, k));
         if (!hasKnownKey) {
@@ -2537,13 +2667,39 @@ export async function mountSettingsPanel() {
           settings.default_artist_style = data.default_artist_style;
           defaultArtistInput.value = data.default_artist_style;
         }
+        if (Array.isArray(data.custom_checkpoints)) {
+          const clean = Array.from(
+            new Set(
+              data.custom_checkpoints
+                .map((c) => String(c || "").trim())
+                .filter((c) => c && !CHECKPOINTS.includes(c)),
+            ),
+          );
+          if (mode === "replace") {
+            settings.custom_checkpoints = clean;
+          } else {
+            settings.custom_checkpoints = Array.from(
+              new Set([...(settings.custom_checkpoints || []), ...clean]),
+            );
+          }
+          refreshCkptOptions();
+        }
         if (
           typeof data.active_checkpoint === "string" &&
-          CHECKPOINTS.includes(data.active_checkpoint)
+          data.active_checkpoint.trim()
         ) {
-          settings.active_checkpoint = data.active_checkpoint;
-          ckptSelect.value = data.active_checkpoint;
-          modelBadge.textContent = ckptShort(settings.active_checkpoint);
+          const nextCkpt = data.active_checkpoint.trim();
+          settings.active_checkpoint = nextCkpt;
+          if (
+            !CHECKPOINTS.includes(nextCkpt) &&
+            !(settings.custom_checkpoints || []).includes(nextCkpt)
+          ) {
+            settings.custom_checkpoints = [
+              ...(settings.custom_checkpoints || []),
+              nextCkpt,
+            ];
+          }
+          refreshCkptOptions();
         }
         saveSettings();
         syncReadiness();
@@ -2612,7 +2768,16 @@ export async function mountSettingsPanel() {
 
   const modelAccordion = makeAccordion("Model & Hiển thị", modelBadge, [
     makeField("Active Checkpoint", ckptSelect),
-    makeField("Group 1 Enhancer LoRAs (Anima 28-block)", group1LoraModeSelect),
+    el("div", { className: "anima-section-header" }, [
+      syncCkptsBtn,
+      ckptSyncStatus,
+    ]),
+    el("div", { className: "anima-seed-row" }, [
+      customCkptInput,
+      addCustomCkptBtn,
+    ]),
+    customCkptChips,
+    makeField("Group 1 Enhancer LoRAs (Anima 28-block / auto-remap 40-block)", group1LoraModeSelect),
     loraPresetsHost,
     makeField("Artist name default (Style tags mặc định)", defaultArtistInput),
     el("div", {

@@ -2675,6 +2675,21 @@ body.anima-modal-open {
     outline: 1px dashed var(--anima-danger);
 }
 
+.anima-chip-removable {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding-right: 4px;
+    cursor: pointer;
+}
+
+.anima-chip-removable > .anima-tab-close {
+    width: 18px;
+    height: 18px;
+    font-size: 0.9em;
+    line-height: 1;
+}
+
 /* Container-aware Settings layout (prevents overflow in narrow ST sidebars) */
 @container anima-settings (max-width: 440px) {
     .anima-wf-mapper-row {

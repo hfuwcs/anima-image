@@ -1835,14 +1835,12 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           : "";
       const hasDefaultPreset = Boolean(g1.applied_preset_id);
       const loraBadge = el("span", {
-        className: `anima-accordion-badge${is40b && activeCount > 0 ? " is-err" : activeCount > 0 ? " is-ok" : ""}`,
-        text: is40b
-          ? `40-block · ${activeCount} bật`
-          : sc.group1_lora_manual
-            ? `${activeCount} bật · Thủ công`
-            : hasDefaultPreset
-              ? `${activeCount} bật · Mặc định`
-              : `${activeCount} bật · ${defaultMode === "off" ? "Off" : "Auto"}`,
+        className: `anima-accordion-badge${activeCount > 0 ? " is-ok" : ""}`,
+        text: sc.group1_lora_manual
+          ? `${activeCount} bật · Thủ công${is40b ? " (remap)" : ""}`
+          : hasDefaultPreset
+            ? `${activeCount} bật · Mặc định${is40b ? " (remap)" : ""}`
+            : `${activeCount} bật · ${defaultMode === "off" ? "Off" : "Auto"}${is40b ? " (remap)" : ""}`,
       });
       const loraBody = el("div", { className: "anima-lora-body" });
       if (g1.warning) {
@@ -2212,7 +2210,7 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
       const initialLoraOpen =
         loraBoxOpen !== null
           ? loraBoxOpen
-          : is40b || Boolean(matchedLoraPreset && sc.group1_lora_manual);
+          : Boolean(matchedLoraPreset && sc.group1_lora_manual);
       const loraDetails = el(
         "details",
         { className: "anima-lora-box", open: initialLoraOpen },

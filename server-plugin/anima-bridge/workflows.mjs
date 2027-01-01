@@ -24,7 +24,7 @@ const GROUP1_LORA_SPECS = [
 ];
 
 export function is40BlockAnimaCheckpoint(checkpointName) {
-  return String(checkpointName || "").toLowerCase().includes("2.9b");
+  return /(?:2\.?9b|3\.?8b)/i.test(String(checkpointName || ""));
 }
 
 export function matchGroup1LoraKey(filename) {
@@ -771,14 +771,9 @@ export function applyNodeMap(
         };
       }
       if (block40 && enabledOn40Block > 0) {
-        console.warn(
-          `[anima-bridge] 40-block checkpoint "${effectiveCkpt}": applying ${enabledOn40Block} manually enabled LoRA slot(s) on node ${loraNodeId}.`,
+        console.info(
+          `[anima-bridge] Expanded Anima checkpoint "${effectiveCkpt}": applying ${enabledOn40Block} LoRA slot(s) on node ${loraNodeId} (expects auto-remap 40-block).`,
         );
-      }
-    } else if (block40) {
-      for (const [k, val] of Object.entries(loraInputs)) {
-        if (!/^lora_\d+$/i.test(k) || !val || typeof val !== "object") continue;
-        loraInputs[k] = { ...val, on: false };
       }
     }
   }

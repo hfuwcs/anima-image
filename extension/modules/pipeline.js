@@ -1,10 +1,10 @@
 import {
-  ANIMA_CHECKPOINT_GUIDANCE,
   DEFAULT_NEGATIVE_PROMPT,
   GROUP1_LORAS,
   POS_RANK,
   SAMPLER_PRESETS,
   SCORE_STRIP_CKPTS,
+  getAnimaCheckpointGuidance,
   is40BlockAnimaCheckpoint,
   isAestheticAnimaCheckpoint,
 } from "./constants.js";
@@ -71,7 +71,7 @@ export function resolveGroup1Loras({
 
   const is40Block = is40BlockAnimaCheckpoint(effectiveCkpt);
   const block40Warning = is40Block
-    ? "Anima-2.9B (40-block): Auto tắt mặc định LoRA 28-block. Bạn vẫn có thể bật tay / chọn preset để test hoặc dùng với bản đã remap 40-block."
+    ? "Checkpoint mở rộng (2.9B/3.8B): Auto bật LoRA (yêu cầu ComfyUI có auto-remap 40-block)."
     : "";
 
   const settings = getSettings();
@@ -121,9 +121,8 @@ export function resolveGroup1Loras({
       };
     }
   } else if (
-    (effectiveMode === "auto" ||
-      (effectiveMode === "preset" && !defaultPreset)) &&
-    !is40Block
+    effectiveMode === "auto" ||
+    (effectiveMode === "preset" && !defaultPreset)
   ) {
     // 1. Highres / Aesthetic Boost v1.0
     if (snapActive) {
@@ -165,8 +164,8 @@ export function resolveGroup1Loras({
     // 3. Context Detailer — OFF by default (risks clutter with rich 3-layer prose + res_multistep)
     loras.context_detailer = { on: false, strength: 0.2 };
 
-    // 4 & 5. Masterpiece v5.1 vs Aesthetic Improvement v1.2 (strictly non-stacking, OFF on Aesthetic / custom style / SnapRef)
-    if (!isAesthetic && !hasCustomStyle && !snapActive) {
+    // 4 & 5. Masterpiece v5.1 vs Aesthetic Improvement v1.2 (strictly non-stacking, OFF on Aesthetic / expanded / custom style / SnapRef)
+    if (!isAesthetic && !is40Block && !hasCustomStyle && !snapActive) {
       if (isBase) {
         loras.masterpiece_v51 = { on: true, strength: 0.45 };
         loras.aesthetic_v12 = { on: false, strength: 0.3 };
@@ -1303,7 +1302,7 @@ export function buildWorkerMessages(routedScene) {
   if (isAnima) {
     const activeCkpt = settings.active_checkpoint;
     extraSections.push(`ACTIVE_CHECKPOINT: ${activeCkpt}`);
-    const guidance = ANIMA_CHECKPOINT_GUIDANCE[activeCkpt];
+    const guidance = getAnimaCheckpointGuidance(activeCkpt);
     if (guidance) {
       extraSections.push(`CHECKPOINT_GUIDANCE: ${guidance}`);
     }

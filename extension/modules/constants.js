@@ -11,11 +11,33 @@ export const CHECKPOINTS = [
 ];
 
 export function is40BlockAnimaCheckpoint(checkpointName) {
-  return String(checkpointName || "").toLowerCase().includes("2.9b");
+  return /(?:2\.?9b|3\.?8b)/i.test(String(checkpointName || ""));
 }
 
 export function isAestheticAnimaCheckpoint(checkpointName) {
   return String(checkpointName || "").toLowerCase().includes("anima-aesthetic");
+}
+
+export function getAnimaCheckpointGuidance(checkpointName) {
+  const name = String(checkpointName || "").trim();
+  if (!name) return "";
+  if (Object.prototype.hasOwnProperty.call(ANIMA_CHECKPOINT_GUIDANCE, name)) {
+    return ANIMA_CHECKPOINT_GUIDANCE[name];
+  }
+  const lower = name.toLowerCase();
+  if (lower.includes("anima-aesthetic")) {
+    return ANIMA_CHECKPOINT_GUIDANCE["anima-aesthetic-v1.1.safetensors"];
+  }
+  if (/(?:2\.?9b|3\.?8b|anima[-_]?gem)/i.test(lower)) {
+    return ANIMA_CHECKPOINT_GUIDANCE["Anima-2.9B-preview-v1.safetensors"];
+  }
+  if (lower.includes("animayume")) {
+    return ANIMA_CHECKPOINT_GUIDANCE["AnimaYume_v15_base.safetensors"];
+  }
+  if (lower.includes("anima-base") || lower.includes("anima_base")) {
+    return ANIMA_CHECKPOINT_GUIDANCE["anima-base-v1.0.safetensors"];
+  }
+  return "";
 }
 
 export const GROUP1_LORAS = [
@@ -234,8 +256,13 @@ export const RESOLUTION_SELECTOR_RATIOS = [
 
 export const POS_RANK = { left: 0, center: 1, right: 2, background: 3 };
 export const SCORE_STRIP_CKPTS = [
-  "anima-aesthetic-v1.1",
-  "anima-2.9b-preview-v1",
+  "anima-aesthetic",
+  "anima-2.9b",
+  "29b",
+  "3.8b",
+  "38b",
+  "anima-gem",
+  "anima_gem",
 ];
 
 export const BUILTIN_WORKFLOW_FALLBACKS = [

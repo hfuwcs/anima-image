@@ -56,8 +56,22 @@ export function getSettings() {
   }
   const s = ctx.extensionSettings[EXT_KEY];
   if (typeof s.global_hide_images !== "boolean") s.global_hide_images = false;
-  if (!CHECKPOINTS.includes(s.active_checkpoint))
+  if (!Array.isArray(s.custom_checkpoints)) {
+    s.custom_checkpoints = [];
+  } else {
+    s.custom_checkpoints = Array.from(
+      new Set(
+        s.custom_checkpoints
+          .map((c) => String(c || "").trim())
+          .filter(Boolean),
+      ),
+    );
+  }
+  if (typeof s.active_checkpoint !== "string" || !s.active_checkpoint.trim()) {
     s.active_checkpoint = CHECKPOINTS[0];
+  } else {
+    s.active_checkpoint = s.active_checkpoint.trim();
+  }
   if (typeof s.default_negative_prompt !== "string")
     s.default_negative_prompt = DEFAULT_NEGATIVE_PROMPT;
   if (typeof s.default_artist_style !== "string")
@@ -135,6 +149,19 @@ export function getSettings() {
     s.enable_notifications = false;
   if (typeof s.test_mode !== "boolean") s.test_mode = true;
   return s;
+}
+
+export function getAvailableCheckpoints(extraList = []) {
+  const s = getSettings();
+  const merged = [
+    ...CHECKPOINTS,
+    ...(Array.isArray(s.custom_checkpoints) ? s.custom_checkpoints : []),
+    ...(Array.isArray(extraList) ? extraList : []),
+    s.active_checkpoint,
+  ];
+  return Array.from(
+    new Set(merged.map((c) => String(c || "").trim()).filter(Boolean)),
+  );
 }
 
 export function getGuideText(guideKey) {

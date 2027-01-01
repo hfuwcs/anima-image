@@ -596,6 +596,93 @@ export async function init(router) {
     });
   });
 
+  router.get("/models", async (_req, res) => {
+    const cfg = loadConfig();
+    try {
+      const target = normalizeUrl(cfg.target_url);
+      const extractList = async (nodeClass, inputKey) => {
+        const r = await fetch(
+          `${target}/object_info/${encodeURIComponent(nodeClass)}`,
+          {
+            method: "GET",
+            headers: buildHeaders(cfg),
+            redirect: "manual",
+            signal: AbortSignal.timeout(10000),
+          },
+        );
+        if (!r.ok) {
+          const text = await r.text().catch(() => "");
+          return {
+            ok: false,
+            error_type: classifyHttpError(r, text),
+            error: `HTTP ${r.status}`,
+            models: [],
+          };
+        }
+        const json = await r.json().catch(() => null);
+        const raw = json?.[nodeClass]?.input?.required?.[inputKey]?.[0];
+        const models = Array.isArray(raw)
+          ? raw
+              .map((m) => String(m || "").trim())
+              .filter(Boolean)
+          : [];
+        return { ok: true, models };
+      };
+
+      const [unetRes, ckptRes] = await Promise.all([
+        extractList("UNETLoader", "unet_name").catch((e) => ({
+          ok: false,
+          error_type: "NETWORK_ERROR",
+          error: e.message || String(e),
+          models: [],
+        })),
+        extractList("CheckpointLoaderSimple", "ckpt_name").catch((e) => ({
+          ok: false,
+          error_type: "NETWORK_ERROR",
+          error: e.message || String(e),
+          models: [],
+        })),
+      ]);
+
+      if (!unetRes.ok && !ckptRes.ok) {
+        return res.status(502).json({
+          ok: false,
+          error_type: unetRes.error_type || ckptRes.error_type || "COMFYUI_HTTP_ERROR",
+          error: unetRes.error || ckptRes.error || "Không lấy được danh sách model từ ComfyUI",
+          diffusion_models: [],
+          checkpoints: [],
+          all: [],
+        });
+      }
+
+      const diffusion_models = Array.from(new Set(unetRes.models)).sort((a, b) =>
+        a.localeCompare(b),
+      );
+      const checkpoints = Array.from(new Set(ckptRes.models)).sort((a, b) =>
+        a.localeCompare(b),
+      );
+      const all = Array.from(new Set([...diffusion_models, ...checkpoints])).sort(
+        (a, b) => a.localeCompare(b),
+      );
+
+      return res.json({
+        ok: true,
+        diffusion_models,
+        checkpoints,
+        all,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error_type: "NETWORK_ERROR",
+        error: err.message || String(err),
+        diffusion_models: [],
+        checkpoints: [],
+        all: [],
+      });
+    }
+  });
+
   router.get("/health", async (_req, res) => {
     const cfg = loadConfig();
     try {
