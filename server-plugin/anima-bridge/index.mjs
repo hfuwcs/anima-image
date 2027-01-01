@@ -629,7 +629,13 @@ export async function init(router) {
         return { ok: true, models };
       };
 
-      const [unetRes, ckptRes] = await Promise.all([
+      const [universalRes, unetRes, ckptRes] = await Promise.all([
+        extractList("AnimaUniversalModelLoader", "unet_name").catch((e) => ({
+          ok: false,
+          error_type: "NETWORK_ERROR",
+          error: e.message || String(e),
+          models: [],
+        })),
         extractList("UNETLoader", "unet_name").catch((e) => ({
           ok: false,
           error_type: "NETWORK_ERROR",
@@ -644,20 +650,28 @@ export async function init(router) {
         })),
       ]);
 
-      if (!unetRes.ok && !ckptRes.ok) {
+      if (!universalRes.ok && !unetRes.ok && !ckptRes.ok) {
         return res.status(502).json({
           ok: false,
-          error_type: unetRes.error_type || ckptRes.error_type || "COMFYUI_HTTP_ERROR",
-          error: unetRes.error || ckptRes.error || "Không lấy được danh sách model từ ComfyUI",
+          error_type:
+            universalRes.error_type ||
+            unetRes.error_type ||
+            ckptRes.error_type ||
+            "COMFYUI_HTTP_ERROR",
+          error:
+            universalRes.error ||
+            unetRes.error ||
+            ckptRes.error ||
+            "Không lấy được danh sách model từ ComfyUI",
           diffusion_models: [],
           checkpoints: [],
           all: [],
         });
       }
 
-      const diffusion_models = Array.from(new Set(unetRes.models)).sort((a, b) =>
-        a.localeCompare(b),
-      );
+      const diffusion_models = Array.from(
+        new Set([...universalRes.models, ...unetRes.models]),
+      ).sort((a, b) => a.localeCompare(b));
       const checkpoints = Array.from(new Set(ckptRes.models)).sort((a, b) =>
         a.localeCompare(b),
       );
@@ -670,6 +684,11 @@ export async function init(router) {
         diffusion_models,
         checkpoints,
         all,
+        sources: {
+          AnimaUniversalModelLoader: universalRes.ok ? universalRes.models.length : null,
+          UNETLoader: unetRes.ok ? unetRes.models.length : null,
+          CheckpointLoaderSimple: ckptRes.ok ? ckptRes.models.length : null,
+        },
       });
     } catch (err) {
       return res.status(502).json({

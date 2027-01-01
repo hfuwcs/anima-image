@@ -8,10 +8,21 @@ export const CHECKPOINTS = [
   "Anima-2.9B-preview-v1.safetensors",
   "AnimaYume_v15_base.safetensors",
   "anima-base-v1.0.safetensors",
+  "Anima-Gem-2.9B-v3.safetensors",
+  "Anima-Gem-2.9B-v3-int8.safetensors",
+  "Anima-Gem-3.8B-v1.safetensors",
+  "Anima-Gem-3.8B-v1-int8.safetensors",
 ];
 
+export function getAnimaBlockCount(checkpointName) {
+  const s = String(checkpointName || "");
+  if (/3\.?8b/i.test(s)) return 52;
+  if (/2\.?9b/i.test(s)) return 40;
+  return 28;
+}
+
 export function is40BlockAnimaCheckpoint(checkpointName) {
-  return /(?:2\.?9b|3\.?8b)/i.test(String(checkpointName || ""));
+  return getAnimaBlockCount(checkpointName) > 28;
 }
 
 export function isAestheticAnimaCheckpoint(checkpointName) {
@@ -28,8 +39,11 @@ export function getAnimaCheckpointGuidance(checkpointName) {
   if (lower.includes("anima-aesthetic")) {
     return ANIMA_CHECKPOINT_GUIDANCE["anima-aesthetic-v1.1.safetensors"];
   }
-  if (/(?:2\.?9b|3\.?8b|anima[-_]?gem)/i.test(lower)) {
-    return ANIMA_CHECKPOINT_GUIDANCE["Anima-2.9B-preview-v1.safetensors"];
+  if (/3\.?8b/i.test(lower)) {
+    return ANIMA_CHECKPOINT_GUIDANCE["Anima-Gem-3.8B-v1.safetensors"];
+  }
+  if (/(?:2\.?9b|anima[-_]?gem)/i.test(lower)) {
+    return ANIMA_CHECKPOINT_GUIDANCE["Anima-Gem-2.9B-v3.safetensors"];
   }
   if (lower.includes("animayume")) {
     return ANIMA_CHECKPOINT_GUIDANCE["AnimaYume_v15_base.safetensors"];
@@ -180,6 +194,14 @@ export const ANIMA_CHECKPOINT_GUIDANCE = {
     "Omit all score_* tags. Rich anime lighting and surface finish work natively without score tags.",
   "Anima-2.9B-preview-v1.safetensors":
     "Omit all score_* tags. Add 2-3 luster boosters (glossy skin, rim lighting, light blush, shiny skin) for alluring finish; place known character name, series early with core appearance tags.",
+  "Anima-Gem-2.9B-v3.safetensors":
+    "Omit all score_* tags. Add 2-3 luster boosters (glossy skin, rim lighting, light blush, shiny skin) for alluring finish; place known character name, series early with core appearance tags.",
+  "Anima-Gem-2.9B-v3-int8.safetensors":
+    "Omit all score_* tags. Add 2-3 luster boosters (glossy skin, rim lighting, light blush, shiny skin) for alluring finish; place known character name, series early with core appearance tags.",
+  "Anima-Gem-3.8B-v1.safetensors":
+    "Omit all score_* tags. Dual encoder (Qwen3-0.6B + Qwen3.5-4B) responds strongly to natural prose — make Block 4 concrete with clear spatial contact, material physics, and lighting.",
+  "Anima-Gem-3.8B-v1-int8.safetensors":
+    "Omit all score_* tags. Dual encoder (Qwen3-0.6B + Qwen3.5-4B) responds strongly to natural prose — make Block 4 concrete with clear spatial contact, material physics, and lighting.",
   "AnimaYume_v15_base.safetensors":
     "Specify explicit directional light tags (sunbeams, lantern, moonlight, rim lighting) to avoid flat shading; optional score_7 in POSITIVE is allowed on Base/Yume.",
   "anima-base-v1.0.safetensors":

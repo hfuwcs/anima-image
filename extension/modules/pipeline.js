@@ -4,6 +4,7 @@ import {
   POS_RANK,
   SAMPLER_PRESETS,
   SCORE_STRIP_CKPTS,
+  getAnimaBlockCount,
   getAnimaCheckpointGuidance,
   is40BlockAnimaCheckpoint,
   isAestheticAnimaCheckpoint,
@@ -69,9 +70,10 @@ export function resolveGroup1Loras({
     };
   }
 
+  const blockCount = getAnimaBlockCount(effectiveCkpt);
   const is40Block = is40BlockAnimaCheckpoint(effectiveCkpt);
   const block40Warning = is40Block
-    ? "Checkpoint mở rộng (2.9B/3.8B): Auto bật LoRA (yêu cầu ComfyUI có auto-remap 40-block)."
+    ? `Checkpoint mở rộng (${blockCount}L): Auto bật LoRA (tự động remap 28/40/52L trên ComfyUI).`
     : "";
 
   const settings = getSettings();
@@ -234,6 +236,7 @@ export function resolveGroup1Loras({
 
   return {
     loras,
+    block_count: blockCount,
     is_40_block: is40Block,
     blocked_40_block: false,
     warning: block40Warning,

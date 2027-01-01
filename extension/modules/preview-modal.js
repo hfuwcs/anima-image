@@ -1834,13 +1834,14 @@ export function openPreviewModal(mesId, _mesEl, options = {}) {
           ? String(settingsNow.default_group1_lora_preset_id || "")
           : "";
       const hasDefaultPreset = Boolean(g1.applied_preset_id);
+      const remapSuffix = is40b ? ` (${g1.block_count || 40}L remap)` : "";
       const loraBadge = el("span", {
         className: `anima-accordion-badge${activeCount > 0 ? " is-ok" : ""}`,
         text: sc.group1_lora_manual
-          ? `${activeCount} bật · Thủ công${is40b ? " (remap)" : ""}`
+          ? `${activeCount} bật · Thủ công${remapSuffix}`
           : hasDefaultPreset
-            ? `${activeCount} bật · Mặc định${is40b ? " (remap)" : ""}`
-            : `${activeCount} bật · ${defaultMode === "off" ? "Off" : "Auto"}${is40b ? " (remap)" : ""}`,
+            ? `${activeCount} bật · Mặc định${remapSuffix}`
+            : `${activeCount} bật · ${defaultMode === "off" ? "Off" : "Auto"}${remapSuffix}`,
       });
       const loraBody = el("div", { className: "anima-lora-body" });
       if (g1.warning) {

@@ -525,7 +525,7 @@ export async function mountSettingsPanel() {
     type: "button",
     className: "anima-mini-btn anima-primary",
     text: "↻ Lấy từ ComfyUI",
-    title: "Đồng bộ danh sách model từ UNETLoader & CheckpointLoaderSimple trên ComfyUI",
+    title: "Đồng bộ danh sách model từ AnimaUniversalModelLoader, UNETLoader & CheckpointLoaderSimple trên ComfyUI",
     onClick: async () => {
       syncCkptsBtn.disabled = true;
       ckptSyncStatus.textContent = "Đang lấy danh sách từ ComfyUI...";
@@ -555,8 +555,15 @@ export async function mountSettingsPanel() {
           "ok",
         );
       } catch (err) {
-        ckptSyncStatus.textContent = `Lỗi đồng bộ: ${err.message}`;
-        showToast(`Không lấy được danh sách model: ${err.message}`, "err");
+        const hint =
+          err?.status === 404
+            ? " (Chưa có route /models — hãy cập nhật server-plugin/anima-bridge vào plugins/ của SillyTavern và restart SillyTavern)"
+            : "";
+        ckptSyncStatus.textContent = `Lỗi đồng bộ: ${err.message}${hint}`;
+        showToast(
+          `Không lấy được danh sách model: ${err.message}${hint}`,
+          "err",
+        );
       } finally {
         syncCkptsBtn.disabled = false;
       }
@@ -2777,7 +2784,7 @@ export async function mountSettingsPanel() {
       addCustomCkptBtn,
     ]),
     customCkptChips,
-    makeField("Group 1 Enhancer LoRAs (Anima 28-block / auto-remap 40-block)", group1LoraModeSelect),
+    makeField("Group 1 Enhancer LoRAs (Auto-Remap 28/40/52L)", group1LoraModeSelect),
     loraPresetsHost,
     makeField("Artist name default (Style tags mặc định)", defaultArtistInput),
     el("div", {

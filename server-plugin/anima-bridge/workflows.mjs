@@ -23,8 +23,15 @@ const GROUP1_LORA_SPECS = [
   { key: "lighting_enhancer", re: /lighting_base10|lighting.*enhancer/i, min: 0, max: 0.7 },
 ];
 
+export function getAnimaBlockCount(checkpointName) {
+  const s = String(checkpointName || "");
+  if (/3\.?8b/i.test(s)) return 52;
+  if (/2\.?9b/i.test(s)) return 40;
+  return 28;
+}
+
 export function is40BlockAnimaCheckpoint(checkpointName) {
-  return /(?:2\.?9b|3\.?8b)/i.test(String(checkpointName || ""));
+  return getAnimaBlockCount(checkpointName) > 28;
 }
 
 export function matchGroup1LoraKey(filename) {
@@ -240,7 +247,11 @@ export function suggestNodeMap(wf, category = "t2i") {
     const type = node?.class_type;
     const inp = node?.inputs || {};
 
-    if (!map.checkpoint_name.node_id && type === "UNETLoader" && "unet_name" in inp) {
+    if (
+      !map.checkpoint_name.node_id &&
+      (type === "AnimaUniversalModelLoader" || type === "UNETLoader") &&
+      "unet_name" in inp
+    ) {
       map.checkpoint_name = { node_id: id, input_key: "unet_name" };
     } else if (
       !map.checkpoint_name.node_id &&
@@ -248,6 +259,28 @@ export function suggestNodeMap(wf, category = "t2i") {
       "ckpt_name" in inp
     ) {
       map.checkpoint_name = { node_id: id, input_key: "ckpt_name" };
+    }
+
+    if (type === "AnimaUniversalPrompt") {
+      if (!map.positive_prompt.node_id && "text" in inp) {
+        map.positive_prompt = { node_id: id, input_key: "text" };
+      }
+      if ("qwen35_mode" in inp) {
+        extraParams.push({
+          key: uniqueKey(usedExtraKeys, "qwen35_mode"),
+          label: "Qwen3.5-4B Mode (3.8B-v2)",
+          type: "select",
+          options: ["auto_38b", "native_only"],
+          min: null,
+          max: null,
+          step: null,
+          default:
+            typeof inp.qwen35_mode === "string" && inp.qwen35_mode
+              ? inp.qwen35_mode
+              : "auto_38b",
+          target: { node_id: id, input_key: "qwen35_mode" },
+        });
+      }
     }
 
     if (!map.seed.node_id && type === "RandomNoise" && "noise_seed" in inp) {
@@ -771,8 +804,9 @@ export function applyNodeMap(
         };
       }
       if (block40 && enabledOn40Block > 0) {
+        const blockCount = getAnimaBlockCount(effectiveCkpt);
         console.info(
-          `[anima-bridge] Expanded Anima checkpoint "${effectiveCkpt}": applying ${enabledOn40Block} LoRA slot(s) on node ${loraNodeId} (expects auto-remap 40-block).`,
+          `[anima-bridge] Expanded Anima checkpoint "${effectiveCkpt}" (${blockCount}L): applying ${enabledOn40Block} LoRA slot(s) on node ${loraNodeId} (auto-remap 28/40/52L).`,
         );
       }
     }
